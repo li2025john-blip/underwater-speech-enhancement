@@ -225,3 +225,4 @@ data/
 checkpoints/
 *.pt
 *.mat
+data
