@@ -97,6 +97,20 @@ def test_group_results_family_snr_and_all(setup):
     r = key[("all", 0)]
     assert r["wer_ci_lo"] <= r["wer"] <= r["wer_ci_hi"]
     assert list(r) == ev.RESULT_FIELDS
+    # FakeASR only drops words: all errors are deletions; the three rates sum to the WER.
+    assert (r["sub_rate"], r["del_rate"], r["ins_rate"]) == (0.0, pytest.approx(0.2), 0.0)
+    for r in rows:
+        assert r["sub_rate"] + r["del_rate"] + r["ins_rate"] == pytest.approx(r["wer"])
+
+
+def test_group_results_counts_insertions_and_substitutions(setup):
+    class Chatty(FakeASR):     # one substitution and two insertions per utterance
+        def __call__(self, items):
+            return [("X " + self.ref[i].split(" ", 1)[1] + " LA LA") for i, _ in items]
+    per, _ = score(setup, asr=Chatty(setup[3]))
+    r = {(r["family"], r["snr_db"]): r for r in ev.group_results("raw", "test_seen", per, CFG)}[("all", 0)]
+    assert r["n_words"] == 20 and r["n_utts"] == 4
+    assert (r["sub_rate"], r["del_rate"], r["ins_rate"]) == (pytest.approx(4 / 20), 0.0, pytest.approx(8 / 20))
 
 
 def test_transcripts_are_cached_and_force_redoes(setup):
@@ -129,7 +143,7 @@ def test_output_length_mismatch_raises(setup):
 
 def test_update_results_replaces_only_same_method_and_split(tmp_path):
     path = tmp_path / "results.csv"
-    row = lambda m, s, f, w: dict(zip(ev.RESULT_FIELDS, [m, s, f, 0, 1, 4, w, w, w, 0.5, 1.0]))
+    row = lambda m, s, f, w: dict(zip(ev.RESULT_FIELDS, [m, s, f, 0, 1, 4, w, w, w, 0.5, 1.0, 0, w, 0]))
     ev.update_results(path, [row("raw", "test_seen", "all", 0.1), row("raw", "test_unseen", "all", 0.2),
                              row("wiener", "test_seen", "all", 0.3)])
     ev.update_results(path, [row("raw", "test_seen", "all", 0.9)])
@@ -162,7 +176,7 @@ def test_compare_rejects_different_example_sets(setup):
 
 def test_plot_wer_vs_snr_writes_figure(tmp_path):
     path = tmp_path / "results.csv"
-    rows = [dict(zip(ev.RESULT_FIELDS, [m, s, "all", snr, 50, 900, w, w - 0.02, w + 0.02, 0.6, 1.0]))
+    rows = [dict(zip(ev.RESULT_FIELDS, [m, s, "all", snr, 50, 900, w, w - 0.02, w + 0.02, 0.6, 1.0, 0, w, 0]))
             for m in ("raw", "wiener") for s in ("test_seen", "test_unseen")
             for snr, w in ((0, 0.7), (5, 0.4), (10, 0.2), (20, 0.07))]
     ev.update_results(path, rows)
@@ -172,8 +186,23 @@ def test_plot_wer_vs_snr_writes_figure(tmp_path):
 
 def test_groups_are_ordered_by_numeric_snr():
     # Catches: string-sorted SNR keys ("+020" < "-005" puts -5 dB last).
-    per = [{"id": f"u{s}", "family": "purple", "snr_db": s, "errors": 0, "words": 1, "stoi": 1.0,
+    per = [{"id": f"u{s}", "family": "purple", "snr_db": s, "errors": 0, "words": 1, "sub": 0, "del": 0, "ins": 0, "stoi": 1.0,
             "si_sdr_pc": 0.0} for s in (20, -5, 0, 10)]
     rows = ev.group_results("raw", "test_seen", per, CFG)
     assert [(r["family"], r["snr_db"]) for r in rows] == [("purple", s) for s in (-5, 0, 10, 20)] + \
         [("all", s) for s in (-5, 0, 10, 20)]
+
+
+def test_identical_outputs_are_transcribed_once(setup):
+    # channel_only writes the same audio for every SNR of an utterance: one ASR call per unique file.
+    tmp, data, outputs, rows = setup
+    import shutil
+    d = outputs / "raw" / "test_seen"
+    for r in rows:                                          # copy the snr+0 file over the snr+10 one
+        if r["id"].endswith("_snr+10"):
+            shutil.copy(d / f"{r['id'][:-len('_snr+10')]}_snr+0.flac", d / f"{r['id']}.flac")
+    per, asr = score(setup)
+    assert len(asr.calls) == len(rows) // 2
+    by = {p["id"]: p for p in per}
+    a, b = by["purple-u1_snr+0"], by["purple-u1_snr+10"]
+    assert (a["stoi"], a["si_sdr_pc"], a["errors"]) == (b["stoi"], b["si_sdr_pc"], b["errors"])

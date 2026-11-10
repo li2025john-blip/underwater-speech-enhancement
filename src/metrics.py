@@ -31,11 +31,11 @@ def _normalizer():
     return _NORMALIZER
 
 
-def word_errors(ref, hyp):
-    """(substitutions + deletions + insertions, reference words) after EnglishTextNormalizer.
+def word_error_counts(ref, hyp):
+    """{"sub", "del", "ins", "words"} after EnglishTextNormalizer (jiwer alignment).
 
-    Summing both over utterances gives corpus WER, so bootstrap replicates can be formed from
-    per-utterance counts.
+    Summing over utterances gives corpus-level substitution / deletion / insertion rates, which add
+    up to the corpus WER.
     """
     import jiwer
 
@@ -43,9 +43,15 @@ def word_errors(ref, hyp):
     r, h = norm(ref), norm(hyp)
     n = len(r.split())
     if not h.split():
-        return n, n
+        return {"sub": 0, "del": n, "ins": 0, "words": n}
     o = jiwer.process_words(r, h)
-    return o.substitutions + o.deletions + o.insertions, n
+    return {"sub": o.substitutions, "del": o.deletions, "ins": o.insertions, "words": n}
+
+
+def word_errors(ref, hyp):
+    """(substitutions + deletions + insertions, reference words); see word_error_counts."""
+    c = word_error_counts(ref, hyp)
+    return c["sub"] + c["del"] + c["ins"], c["words"]
 
 
 def si_sdr_pc(ref, est, fs, seg_s):

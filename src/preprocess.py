@@ -133,3 +133,15 @@ def align_and_crop(rx, chirp, n_clean, cfg):
     gap = rx[lag + n_chirp + int(round(a["gap_guard_s"] * fs)): s0]
     return {"rx": seg, "gap": gap, "lag": lag, "speech_start": s0, "corr_peak": peak,
             "fail": bool(peak < a["min_corr_peak"]), "truncated": bool(truncated)}
+
+
+def noise_free_from_pair(rx_a, alpha_a, gain_a, rx_b, alpha_b, gain_b):
+    """Noise-free received audio y from two saved test examples of one utterance.
+
+    Test examples share the channel draw and the noise realization w, and every processing step
+    after mixing is linear, so a saved example is rx_s = gain_s * (y + alpha_s * w) (same crop, i.e.
+    same align_lag). Eliminating w: y = (alpha_b rx_a / g_a - alpha_a rx_b / g_b) / (alpha_b - alpha_a).
+    """
+    if np.isclose(alpha_a, alpha_b):
+        raise ValueError("need two different noise gains")
+    return (alpha_b * rx_a / gain_a - alpha_a * rx_b / gain_b) / (alpha_b - alpha_a)

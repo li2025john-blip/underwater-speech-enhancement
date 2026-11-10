@@ -146,3 +146,18 @@ def test_paired_diff_ci_uses_same_indices_for_both():
     ea, w = np.array([3, 1, 4, 1, 5]), np.full(5, 5)
     lo, hi = paired_diff_ci(ea, ea - 1, w, bootstrap_indices(230, ("y",), 5, 500), 0.95)
     assert lo == pytest.approx(-0.2) and hi == pytest.approx(-0.2)
+
+
+def test_word_error_counts_splits_sub_del_ins():
+    from src.metrics import word_error_counts
+    assert word_error_counts("THE CAT SAT DOWN", "the cat sat") == {"sub": 0, "del": 1, "ins": 0, "words": 4}
+    assert word_error_counts("A B", "a b c d") == {"sub": 0, "del": 0, "ins": 2, "words": 2}
+    assert word_error_counts("THE CAT", "the dog") == {"sub": 1, "del": 0, "ins": 0, "words": 2}
+    assert word_error_counts("THE CAT", "") == {"sub": 0, "del": 2, "ins": 0, "words": 2}   # empty hyp
+
+
+def test_word_errors_is_the_sum_of_the_counts():
+    from src.metrics import word_error_counts
+    for r, h in [("THE CAT SAT DOWN", "the cat sat on a mat"), ("HELLO WORLD", "yellow")]:
+        c = word_error_counts(r, h)
+        assert word_errors(r, h) == (c["sub"] + c["del"] + c["ins"], c["words"])

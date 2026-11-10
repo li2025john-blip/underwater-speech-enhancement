@@ -26,10 +26,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from src.metrics import bootstrap_ci, bootstrap_indices, paired_diff_ci, si_sdr_pc, word_errors  # noqa: E402
+from src.metrics import bootstrap_ci, bootstrap_indices, paired_diff_ci, si_sdr_pc, word_error_counts  # noqa: E402
 
 RESULT_FIELDS = ["method", "split", "family", "snr_db", "n_utts", "n_words", "wer", "wer_ci_lo",
-                 "wer_ci_hi", "stoi", "si_sdr_pc"]
+                 "wer_ci_hi", "stoi", "si_sdr_pc", "sub_rate", "del_rate", "ins_rate"]
+# sub/del/ins rates: corpus totals / reference words; they sum to wer.
 COMPARE_FIELDS = ["method_a", "method_b", "split", "family", "snr_db", "n_utts", "n_words", "wer_a",
                   "wer_b", "wer_diff", "diff_ci_lo", "diff_ci_hi"]
 CHUNK = 25          # transcribe / score this many examples between cache writes
@@ -60,13 +61,32 @@ def _load_cache(path):
 
 
 def _cached(cache, todo_ids, compute, path, fields, sha):
-    """Fill cache rows for todo_ids via compute(ids) -> list of dicts, saving every CHUNK."""
-    for i in range(0, len(todo_ids), CHUNK):
-        ids = todo_ids[i:i + CHUNK]
+    """Fill cache rows for todo_ids via compute(ids) -> list of dicts, saving every CHUNK.
+
+    Each unique audio file (SHA-1) is computed once: ids whose file matches an already cached or
+    just computed one reuse that row (e.g. channel_only repeats one file across the SNR grid).
+    """
+    known = {}
+    for r in cache.values():
+        known.setdefault(r["audio_sha1"], r)
+    reps, seen = [], set()
+    for i in todo_ids:                       # one representative id per not-yet-known file
+        if sha[i] not in known and sha[i] not in seen:
+            seen.add(sha[i])
+            reps.append(i)
+    for i in range(0, len(reps), CHUNK):
+        ids = reps[i:i + CHUNK]
         for j, vals in zip(ids, compute(ids)):
-            cache[j] = {"id": j, "audio_sha1": sha[j], **vals}
+            known[sha[j]] = {"id": j, "audio_sha1": sha[j], **vals}
+        for j in todo_ids:
+            if sha[j] in known:
+                cache[j] = {**known[sha[j]], "id": j}
         write_csv(path, [cache[k] for k in sorted(cache)], fields)
-        print(f"  {path.name}: {min(i + CHUNK, len(todo_ids))}/{len(todo_ids)}", flush=True)
+        print(f"  {path.name}: {min(i + CHUNK, len(reps))}/{len(reps)} unique", flush=True)
+    for j in todo_ids:
+        cache[j] = {**known[sha[j]], "id": j}
+    if todo_ids:
+        write_csv(path, [cache[k] for k in sorted(cache)], fields)
 
 
 def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False):
@@ -124,9 +144,11 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
 
     per = []
     for i, m in by_id.items():
-        e, w = word_errors(m["transcript"], tcache[i]["hypothesis"])
-        per.append({"id": i, "family": m["family"], "snr_db": _snr_key(split, m), "errors": e,
-                    "words": w, "stoi": float(scache[i]["stoi"]), "si_sdr_pc": float(scache[i]["si_sdr_pc"])})
+        c = word_error_counts(m["transcript"], tcache[i]["hypothesis"])
+        per.append({"id": i, "family": m["family"], "snr_db": _snr_key(split, m),
+                    "errors": c["sub"] + c["del"] + c["ins"], "words": c["words"], "sub": c["sub"],
+                    "del": c["del"], "ins": c["ins"], "stoi": float(scache[i]["stoi"]),
+                    "si_sdr_pc": float(scache[i]["si_sdr_pc"])})
     return per
 
 
@@ -155,7 +177,8 @@ def group_results(method, split, per, cfg):
         rows.append(dict(zip(RESULT_FIELDS, [
             method, split, key[0], key[1], len(ex), int(w.sum()), round(e.sum() / w.sum(), 6),
             round(lo, 6), round(hi, 6), round(float(np.mean([p["stoi"] for p in ex])), 4),
-            round(float(np.mean([p["si_sdr_pc"] for p in ex])), 3)])))
+            round(float(np.mean([p["si_sdr_pc"] for p in ex])), 3),
+            *(round(sum(p[k] for p in ex) / w.sum(), 6) for k in ("sub", "del", "ins"))])))
     return rows
 
 
@@ -193,6 +216,8 @@ def update_results(path, rows):
 
 INK, INK2, GRID = "#0b0b0b", "#52514e", "#e8e7e3"
 SPARE_COLORS = ["#e87ba4", "#008300", "#6250d6", "#e34948"]   # palette slots 5-8, in order
+# reference conditions (not methods): neutral ink, dashed / dotted, drawn under the methods
+REFERENCES = {"channel_only": (INK2, (0, (5, 3))), "clean_target": (INK2, (0, (1, 2)))}
 
 
 def plot_wer_vs_snr(results_path, fig_path, method_colors=None):
@@ -204,11 +229,15 @@ def plot_wer_vs_snr(results_path, fig_path, method_colors=None):
 
     rows = [r for r in read_csv(results_path) if r["family"] == "all" and r["split"].startswith("test")]
     colors = dict(method_colors or {})
+    refs = [m for m in REFERENCES if any(r["method"] == m for r in rows)]
     methods = [m for m in colors if any(r["method"] == m for r in rows)]
-    methods += sorted({r["method"] for r in rows} - set(methods))
+    methods += sorted({r["method"] for r in rows} - set(methods) - set(refs))
     spare = iter(SPARE_COLORS)
     for m in methods:
         colors.setdefault(m, next(spare, INK2))
+    styles = {m: "-" for m in methods} | {m: REFERENCES[m][1] for m in refs}
+    colors.update({m: REFERENCES[m][0] for m in refs})
+    methods = refs + methods
     splits = ["test_seen", "test_unseen"]
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.6), sharey=True, constrained_layout=True)
     ymax = max([float(r["wer_ci_hi"]) for r in rows] + [0.1]) * 100
@@ -220,10 +249,12 @@ def plot_wer_vs_snr(results_path, fig_path, method_colors=None):
                 continue
             x = [float(r["snr_db"]) for r in rs]
             y = [100 * float(r["wer"]) for r in rs]
+            ref = m in REFERENCES
             ax.fill_between(x, [100 * float(r["wer_ci_lo"]) for r in rs], [100 * float(r["wer_ci_hi"]) for r in rs],
-                            color=colors[m], alpha=0.15, lw=0)
-            ax.plot(x, y, color=colors[m], lw=2, marker="o", ms=5, mec="white", mew=1.5, label=m)
-            ends.append([y[-1], m, x[-1]])
+                            color=colors[m], alpha=0.08 if ref else 0.15, lw=0)
+            ax.plot(x, y, color=colors[m], lw=1.5 if ref else 2, ls=styles[m], marker=None if ref else "o",
+                    ms=5, mec="white", mew=1.5, label=m.replace("_", " ") if ref else m, zorder=1 if ref else 2)
+            ends.append([y[-1], m.replace("_", " ") if m in REFERENCES else m, x[-1]])
         # direct labels at the line ends, nudged apart where the lines converge (high SNR)
         ends.sort()
         gap = 0.06 * ymax
