@@ -155,6 +155,31 @@ def _write_flac(path, x, cfg):
     os.replace(tmp, path)
 
 
+def repair_metadata(meta_path):
+    """Drop a partly written last row (a crash during w.writerow) so resume sees only whole rows.
+
+    Every row ends with a line terminator, written last, so a file not ending in "\n" ends in a
+    partial row (or a partial header). Truncate back to the last complete line. Returns None if the
+    file was intact, else the id of the dropped row ("" if the id itself is incomplete). Raises
+    ValueError if a complete row has the wrong number of fields (corruption we don't understand).
+    """
+    raw = Path(meta_path).read_bytes()
+    dropped = None
+    if raw and not raw.endswith(b"\n"):
+        keep = raw.rfind(b"\n") + 1
+        tail = raw[keep:].decode(errors="replace")
+        dropped = tail.split(",", 1)[0] if keep and "," in tail else ""
+        with open(meta_path, "r+b") as f:
+            f.truncate(keep)
+        print(f"metadata: dropped partly written last row {tail[:80]!r}", flush=True)
+        raw = raw[:keep]
+    rows = list(csv.reader(raw.decode().splitlines()))
+    for i, r in enumerate(rows[1:], start=2):
+        if len(r) != len(rows[0]):
+            raise ValueError(f"{meta_path} line {i}: {len(r)} fields, header has {len(rows[0])}")
+    return dropped
+
+
 def run_split(split, cfg, root, out_root, limit=None, workers=1):
     """Generate (or resume) one split. Returns the number of new examples written."""
     if split not in MANIFEST:
@@ -167,6 +192,10 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
 
     meta_path = out / "metadata.csv"
     done, recorded = set(), set()
+    dropped = repair_metadata(meta_path) if meta_path.exists() else None
+    if dropped:   # its FLACs were written (atomically) before the row: regenerating may replace them
+        utt = dropped.split("_snr", 1)[0]
+        recorded.update((f"{dropped}_rx.flac", f"{dropped}_gap.flac", f"{utt}_clean.flac"))
     if meta_path.exists():
         with open(meta_path, newline="") as f:
             for m in csv.DictReader(f):
@@ -186,7 +215,7 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
     if not todo:
         return 0
 
-    new_file = not meta_path.exists()
+    new_file = not meta_path.exists() or meta_path.stat().st_size == 0
     with open(meta_path, "a", newline="") as fmeta:
         w = csv.DictWriter(fmeta, fieldnames=FIELDS)
         if new_file:

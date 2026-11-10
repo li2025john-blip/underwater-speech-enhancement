@@ -85,7 +85,9 @@ Data locations (never committed):
 ### Step 0 — Scaffolding
 Create the layout above and `configs/data.yaml` with: band edges (300, 3400), target RMS,
 chirp (300→3400 Hz linear, 0.5 s) and gap (0.25 s), utterance duration bounds (3–12 s),
-split sizes, SNR range for train/val (uniform −5..30 dB), test SNR grid (−5, 0, 10, 20 dB),
+split sizes, SNR range for train/val (uniform −5..30 dB), test SNR grid (0, 5, 10, 20 dB;
+changed from −5, 0, 10, 20 on 2026-11-10 because raw WER saturated at ≥93% for every family at
+−5 dB in A4),
 M = 4, hydrophones = first 4 consecutive elements (indices 0–3) of every array,
 train/held-out **families** (train: purple, yellow, blue; held-out: black, pink — blue must stay
 in training as the only usable mobile/Doppler family), runs in use per family, channel time split
@@ -183,6 +185,17 @@ val, then train) → Step 11.
 - changing any fixed definition above;
 - deleting or overwriting anything under `data/`;
 - installing system packages or changing the PyTorch version.
+
+## Training notes (for later; not implemented yet)
+
+- Carrier phase drift: in the measured channels the carrier phase wanders 100–300° per 250 ms
+  (residual Doppler / phase tracking). Raw SI-SDR of the received audio is about −20 dB even at
+  20 dB SNR and in noise-free replay, although STOI is 0.87–0.98 and the speech sounds intact.
+  A waveform loss would penalize phase the ear and Whisper cannot hear.
+- Enhancer signal loss: magnitude-only multi-resolution STFT loss, with no (or a very small)
+  waveform L1 term, plus the ASR-aware loss.
+- Report WER, STOI, and phase-compensated segmental SI-SDR (best carrier phase per segment)
+  instead of plain SI-SDR.
 
 ## Context
 

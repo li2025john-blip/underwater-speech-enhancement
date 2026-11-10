@@ -61,7 +61,7 @@ REQUIRED = ["id", "utt_id", "split", "transcript", "rx_path", "clean_path", "gap
             "snr_measured_db", "snr_audio_db", "f_shift_hz", "align_lag", "corr_peak", "align_fail",
             "truncated", "align_residual_samples", "rx_gain", "seed", "uwa_channels_version"]
 UTT = "1089-134686-0000"
-GRID_IDS = [f"{UTT}_snr-5", f"{UTT}_snr+0", f"{UTT}_snr+10", f"{UTT}_snr+20"]
+GRID_IDS = [f"{UTT}_snr{s:+d}" for s in CFG["snr"]["test_grid_db"]]
 
 
 @pytest.fixture(scope="module")
@@ -115,10 +115,10 @@ def test_resume_writes_only_missing_snrs(generated):
 def test_refuses_to_overwrite_unrecorded_file(tmp_path):
     d = tmp_path / "test_seen"
     d.mkdir()
-    (d / f"{UTT}_snr-5_rx.flac").write_bytes(b"not ours")
+    (d / f"{GRID_IDS[0]}_rx.flac").write_bytes(b"not ours")
     with pytest.raises(FileExistsError):
         run_split("test_seen", CFG, ROOT, tmp_path, limit=1, workers=1)
-    assert (d / f"{UTT}_snr-5_rx.flac").read_bytes() == b"not ours"
+    assert (d / f"{GRID_IDS[0]}_rx.flac").read_bytes() == b"not ours"
 
 
 @needs_data
@@ -190,3 +190,71 @@ def test_writer_error_stops_without_computing_the_rest(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         run_split("val", CFG, ROOT, tmp_path / "fail", limit=8, workers=2)
     assert time.time() - t0 < 0.7 * full, (time.time() - t0, full)
+
+
+# --- partly written last metadata row (crash mid-append) ------------------------------------
+
+def _write_meta(path, text):
+    path.write_bytes(text.encode())
+
+
+def test_repair_metadata_leaves_intact_file_alone(tmp_path):
+    from make_dataset import repair_metadata
+    p = tmp_path / "metadata.csv"
+    _write_meta(p, "id,utt_id,x\r\na_snr+0,a,1\r\nb_snr+0,b,2\r\n")
+    assert repair_metadata(p) is None
+    assert p.read_bytes() == b"id,utt_id,x\r\na_snr+0,a,1\r\nb_snr+0,b,2\r\n"
+
+
+def test_repair_metadata_truncates_partial_last_row(tmp_path):
+    # Catches: resume reading the partial row as a done example (its missing fields parse as
+    # empty/None), or appending the next row onto the end of the partial line.
+    from make_dataset import repair_metadata
+    p = tmp_path / "metadata.csv"
+    _write_meta(p, "id,utt_id,x\r\na_snr+0,a,1\r\nb_snr+5,b")
+    assert repair_metadata(p) == "b_snr+5"
+    assert p.read_bytes() == b"id,utt_id,x\r\na_snr+0,a,1\r\n"
+
+
+def test_repair_metadata_partial_id_is_unknown(tmp_path):
+    from make_dataset import repair_metadata
+    p = tmp_path / "metadata.csv"
+    _write_meta(p, "id,utt_id,x\r\na_snr+0,a,1\r\nb_sn")
+    assert repair_metadata(p) == ""            # truncated, but the id itself is incomplete
+    assert p.read_bytes() == b"id,utt_id,x\r\na_snr+0,a,1\r\n"
+
+
+def test_repair_metadata_partial_header_empties_file(tmp_path):
+    from make_dataset import repair_metadata
+    p = tmp_path / "metadata.csv"
+    _write_meta(p, "id,utt_id,x")
+    assert repair_metadata(p) == ""
+    assert p.read_bytes() == b""
+
+
+def test_repair_metadata_rejects_complete_row_with_wrong_field_count(tmp_path):
+    # A complete line with the wrong number of fields is corruption we do not understand: stop.
+    from make_dataset import repair_metadata
+    p = tmp_path / "metadata.csv"
+    _write_meta(p, "id,utt_id,x\r\na_snr+0,a\r\n")
+    with pytest.raises(ValueError):
+        repair_metadata(p)
+
+
+@needs_data
+def test_resume_after_partial_last_row(tmp_path):
+    # Crash in the middle of w.writerow(): FLACs of the last example are on disk, its metadata row
+    # is cut short. Resume must drop the partial row, regenerate that example (overwriting only its
+    # own files), and leave a metadata.csv whose every row is complete.
+    run_split("test_seen", CFG, ROOT, tmp_path, limit=1, workers=1)
+    d = tmp_path / "test_seen"
+    meta = read_meta(d)
+    raw = (d / "metadata.csv").read_bytes()
+    last_line_start = raw.rstrip(b"\r\n").rfind(b"\n") + 1
+    (d / "metadata.csv").write_bytes(raw[:last_line_start + 40])   # keep id + a few fields
+    run_split("test_seen", CFG, ROOT, tmp_path, limit=1, workers=1)
+    after = read_meta(d)
+    assert [m["id"] for m in after] == GRID_IDS
+    assert all(None not in m and None not in m.values() for m in after)   # no short/long rows
+    strip = lambda m: {k: v for k, v in m.items() if k != "elapsed_s"}
+    assert strip(after[-1]) == strip(meta[-1])

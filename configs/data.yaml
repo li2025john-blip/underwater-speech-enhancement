@@ -40,7 +40,9 @@ splits:
 
 snr:
   train_val_uniform_db: [-5.0, 30.0]
-  test_grid_db: [-5, 0, 10, 20]
+  # Changed from [-5, 0, 10, 20] on 2026-11-10: A4 raw WER saturated (>= 93% for every family)
+  # at -5 dB. Train/val stay uniform -5..30 dB.
+  test_grid_db: [0, 5, 10, 20]
   # In-band SNR (CLAUDE.md): Ps, Pn after band-pass to f_shift + clean_target.band_hz,
   # over the speech region, averaged across hydrophones.
   bandpass_order: 8
