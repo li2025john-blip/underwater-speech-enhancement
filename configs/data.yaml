@@ -24,6 +24,9 @@ chirp:
   f1_hz: 3400               # linear chirp end
   duration_s: 0.5
   gap_s: 0.25               # silence between chirp and speech (also noise-only segment)
+  taper_fraction: 0.1       # Tukey window alpha on the chirp (no clicks / out-of-band splatter)
+  # chirp RMS = clean_target.target_rms_dbfs (same level as speech)
+  file: data/processed/chirp.npy   # saved once; make_dataset refuses to overwrite a differing one
 
 utterances:
   min_duration_s: 3.0
