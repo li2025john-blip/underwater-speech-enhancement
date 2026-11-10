@@ -45,6 +45,11 @@ Data locations (never committed):
 
 - Every parameter lives in `configs/data.yaml`; scripts read it. No magic numbers in code.
 - Fixed random seeds; generation must be reproducible from config + manifests.
+- Per-example seed = stable hash (SHA-256) of `(base_seed, split, utterance_id, snr)` — never
+  list position or Python's `hash()`. All our own choices (family, run, start, SNR, noise file)
+  use `np.random.default_rng(seed)`; NumPy's global seed is set from the same seed immediately
+  before `replay()` / `noisegen()` only for the library's internal draws. Record seed and every
+  choice in metadata.
 - Audio on disk: 16-bit FLAC (`soundfile.write(..., subtype="PCM_16")`).
 - Never modify raw LibriSpeech or channel files. Never commit audio, `.mat` files, or checkpoints.
 - Do not guess the `uwa-channels` file format or function signatures. Inspect channel files with
@@ -61,8 +66,11 @@ Data locations (never committed):
 - **Clean target** = LibriSpeech audio band-limited to 300–3400 Hz and RMS-normalized
   (−30 dBFS; changed from −25 on 2026-11-09 because −25 clipped 5.5% of utterances in
   16-bit FLAC, max crest factor 29.2 dB). It is NOT the original full-band audio.
-- **SNR** = mean speech power / mean noise power, measured on the received signal over the
-  speech region, averaged across hydrophones, before downconversion.
+- **SNR** (in-band; changed 2026-11-09) = mean speech power / mean noise power, both measured on
+  the received passband signal *after band-passing it to* `f_shift + [300, 3400]` Hz, over the
+  speech region only (not chirp or gap), each averaged across the M hydrophones, before
+  downconversion. (The full-band definition counted noise the Step 7 low-pass removes: 2.7–6.8 dB
+  depending on family.)
 - **SSB shift**: `f_shift = fc − (300 + 3400)/2 = fc − 1850 Hz`, so speech occupies
   `f_shift + [300, 3400]` Hz, centered on the channel carrier `fc`. Use the same `f_shift`
   and carrier phase for all M hydrophones.
@@ -124,6 +132,9 @@ explicitly to `replay()`, which otherwise picks a random start. `noisegen()` wit
 `noise_files` in `results/channels.csv`; record the chosen file. Scale noise:
 `alpha = sqrt(Ps / (Pn · 10^(snr/10)))`, `r = y + alpha·w`. Train/val: random SNR; test: every
 utterance at each grid SNR.
+`Ps`, `Pn` follow the in-band SNR definition above. After Steps 7–8 work, rerun the A4 difficulty
+check (10.6); if raw WER is near 100% at −5 dB for every family, propose a shifted test SNR grid to
+the user rather than changing it silently.
 
 ### Step 7 — Shift down
 Per hydrophone: `real(hilbert(r) · exp(−2jπ f_shift t))` → low-pass ~3.8 kHz → resample to
