@@ -194,6 +194,12 @@ val, then train) → Step 11.
   A waveform loss would penalize phase the ear and Whisper cannot hear.
 - Enhancer signal loss: magnitude-only multi-resolution STFT loss, with no (or a very small)
   waveform L1 term, plus the ASR-aware loss.
+- RMS-normalized loss: per example, the enhancer output and the clean target are each scaled to
+  unit RMS (`x / (sqrt(mean(x²)) + 1e-7)`, over the training crop) before the multi-resolution
+  STFT magnitude loss. Why: the received level differs from the clean target's by the channel
+  gain, the SNR (noise adds power) and the per-example `rx_gain` peak guard, none of which the
+  model can infer. Without the normalization the loss would also penalize level, which no metric
+  measures (WER, STOI and SI-SDR are all scale-invariant).
 - Report WER, STOI, and phase-compensated segmental SI-SDR (best carrier phase per segment)
   instead of plain SI-SDR.
 
@@ -203,3 +209,93 @@ val, then train) → Step 11.
   (raw, Wiener, zero-shot Demucs), not scale. Prefer smaller sizes over unverified data.
 - Milestone must report: channel table, split sizes, preprocessing chain, QA results, and any
   assumption that failed.
+
+## Current task: CS230 milestone (due tonight, 11:59 PM PT)
+
+Data generation (Steps 0–11) is complete. Today's goal: baseline results and a first fine-tuned
+model on the held-out test sets. The user writes the report; your job is the experiments.
+Priority order: Block 1 → Block 2 → Block 3. A complete baseline table (Blocks 1–2) is the
+must-have; Block 3 is a should-have. Ask before anything expected to take more than 2 hours.
+
+### Block 1 — Status check and the shared evaluation script
+
+1. Report for the user: example counts per split (train, val, test_seen, test_unseen), total
+   audio hours per split, utterances per family per split, and the number of flagged examples.
+   Write these to `results/dataset_summary.csv`.
+2. Build `scripts/evaluate.py`. **Every method is scored only through this script.**
+   - **Inputs:** a method folder `results/outputs/{method}/{split}/{id}.flac` (one-channel,
+     16 kHz, one file per test example, named by example id) and the split's `metadata.csv`
+     (reference transcript, family, SNR, clean-target path).
+   - **WER:** Whisper with the fixed settings from "Fixed definitions" (`small.en`,
+     `temperature=0`, `language="en"`, `condition_on_previous_text=False`); normalize reference
+     and hypothesis with `whisper.normalizers.EnglishTextNormalizer`; count errors with `jiwer`.
+     Report **corpus-level** WER per group (total errors / total reference words), not the mean
+     of per-utterance WERs.
+   - **Cache hypotheses** to `results/outputs/{method}/{split}/transcripts.csv`; reuse them on
+     reruns unless `--force` is given.
+   - **STOI** (pystoi) against the clean target, 16 kHz.
+   - **Phase-compensated segmental SI-SDR:** split into 250 ms segments; in each segment, rotate
+     the processed segment's analytic signal by the single phase that best matches the clean
+     segment; compute SI-SDR on the reassembled, phase-corrected signal. Name the column
+     `si_sdr_pc`. Do not report plain SI-SDR as a headline metric (carrier phase drift; see
+     Training notes).
+   - **Groups:** split × family × SNR, plus split × SNR with families combined
+     (`family = all`).
+   - **Bootstrap:** 1000 resamples of utterances (not words) with replacement, fixed seed, 95%
+     percentile intervals for WER. Add `--compare A B` for a **paired** bootstrap (same resample
+     indices for both methods) reporting the WER difference and its 95% CI.
+   - **Outputs:** append or overwrite rows in `results/results.csv` with columns
+     `method, split, family, snr_db, n_utts, n_words, wer, wer_ci_lo, wer_ci_hi, stoi, si_sdr_pc`;
+     save `results/wer_vs_snr.png` (x: SNR, y: WER, one line per method, CI bands; separate
+     panels for test_seen and test_unseen).
+   - Test it on the QA batch first; check that raw WER matches the A4 numbers.
+
+### Block 2 — Baselines (hydrophone 0, both test sets, test SNR grid [0, 5, 10, 20] dB)
+
+Each method writes its outputs in the folder layout above, then is scored with `evaluate.py`.
+
+1. `raw`: hydrophone 0 of each `_rx.flac`, unchanged.
+2. `wiener`: STFT Wiener filter (state STFT size, hop and spectral floor in the config); noise
+   PSD estimated from the example's saved `_gap.flac` (hydrophone 0).
+3. `demucs_zeroshot`: the released `dns64` model from `facebookresearch/denoiser`, no training.
+   Check its expected sample rate (16 kHz) and that output length equals input length.
+
+Then report the baseline table (split × SNR, families combined) to the user.
+
+### Block 3 — Fine-tune Demucs (`demucs_finetuned`)
+
+- **Model:** `dns64` pretrained weights; **full fine-tuning** (all parameters trainable).
+  Print the trainable parameter count at startup.
+- **Data:** train split only, hydrophone 0 → clean target. Random 4 s crops at the **same**
+  offset in `_rx` and `_clean`; zero-pad utterances shorter than 4 s. New random crops every
+  epoch. Validation uses fixed crops (fixed seed) so the loss is comparable across epochs.
+- **Batch size:** start at 8; increase while it fits in 8 GB, keeping headroom.
+- **Loss:** multi-resolution STFT **magnitude** loss only (spectral convergence + L1 of log
+  magnitude, summed over FFT sizes 512/1024/2048 with hops 128/256/512 and Hann windows of the
+  same sizes). **No waveform term.** **RMS normalization (approved 2026-11-10):** before the
+  loss, each example's output and its target are separately scaled to unit RMS over the 4 s crop
+  (zero padding included), `x / (sqrt(mean(x²)) + 1e-7)`, so the loss compares spectral shape,
+  not level. The same normalization is used for the val loss. (`train.loss_rms_normalize`)
+- **Optimizer:** Adam, lr 1e-4. Mixed precision (`torch.autocast`).
+- **Each epoch:** log train and val loss to `results/train_log.csv`; save `latest.pt` and
+  `best.pt` (lowest val loss) under `checkpoints/demucs_finetuned/` (git-ignored). Every
+  2 epochs, compute WER on a fixed 50-utterance val subset and log it.
+- **Resume** from `latest.pt` if interrupted.
+- **Time budget:** stop training by 5 PM; then run `best.pt` over test_seen and test_unseen and
+  score it with `evaluate.py`. Save `results/train_curves.png` (train/val loss, val WER).
+- **Fallback (report to the user; don't keep tuning):** training crashes and can't be fixed
+  quickly; losses not decreasing after the first few epochs; or val WER worse than
+  `demucs_zeroshot`. Check alignment of training pairs first if the loss doesn't decrease.
+
+### Rules for today
+
+- Test sets are used **only** for final scoring, never for training, model selection or tuning.
+- Commit after each working step; commit `results/` CSVs and figures (not audio, not checkpoints).
+- Out of scope today (remaining work): ASR-aware loss, multi-hydrophone input, WaveNet-style
+  model, chirp/oracle equalizers, LoRA-fine-tuned Whisper, pink channels, larger training set,
+  frozen-encoder ablation.
+
+### Deliverables for the report (in `results/`)
+
+`dataset_summary.csv`, `results.csv`, `wer_vs_snr.png`, `train_log.csv`, `train_curves.png`,
+and a short `results/milestone_notes.md` summarizing what ran, final numbers and any surprises.
