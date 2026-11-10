@@ -102,3 +102,36 @@ def noise_info(noise):
         "noise_alpha": _scalar(noise["alpha"]),
         "noise_M": int(M),
     }
+
+
+
+_LIST_COLUMNS = ("noise_files", "noise_alpha")  # ';'-separated in results/channels.csv
+
+
+def _parse_cell(v):
+    if v in ("True", "False"):
+        return v == "True"
+    for cast in (int, float):
+        try:
+            return cast(v)
+        except ValueError:
+            pass
+    return v
+
+
+def load_channel_table(path):
+    """Read results/channels.csv -> {channel: {column: value}} with numbers/bools parsed
+    and ';'-separated list columns (noise_files, noise_alpha) split into lists."""
+    import csv
+
+    table = {}
+    with open(path, newline="") as f:
+        for row in csv.DictReader(f):
+            rec = {}
+            for k, v in row.items():
+                if k in _LIST_COLUMNS:
+                    rec[k] = [_parse_cell(s) for s in v.split(";")] if v else []
+                else:
+                    rec[k] = _parse_cell(v)
+            table[row["channel"]] = rec
+    return table

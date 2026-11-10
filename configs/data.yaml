@@ -43,6 +43,9 @@ snr:
 
 ssb:
   # f_shift = fc - band_center, band_center = mean(clean_target.band_hz) = 1850 Hz
+  fs_passband_hz: 48000     # real passband rate passed to replay() (it resamples to fs_delay
+                            # internally). 3 x 16 kHz; Nyquist 24 kHz > max SSB edge (black: 19.55 kHz)
+  max_out_of_band_db: -40.0 # shifted tx energy outside the channel's valid band must be below this
   downconvert_lowpass_hz: 3800
   lowpass_order: 8
 
@@ -84,6 +87,7 @@ qa:
   n_loopback: 50
   n_whisper_raw: 50
   n_listen_examples: 3
+  n_band_check: 50          # val utterances shifted up per channel for the Step 5 band check
 
 whisper:
   model: small.en
