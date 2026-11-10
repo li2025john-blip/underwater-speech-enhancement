@@ -133,18 +133,60 @@ def test_parallel_equals_serial(tmp_path):
         np.testing.assert_array_equal(sf.read(a / "val" / m["rx_path"])[0], sf.read(b / "val" / m["rx_path"])[0])
 
 
-def _blas_threads(_):
-    from threadpoolctl import threadpool_info
-    return sorted({i["num_threads"] for i in threadpool_info()})
-
-
 def test_worker_blas_threads_is_one():
     # Catches: fork-context workers (inherit the parent's 24-thread OpenBLAS pools) or env vars
     # set too late (after numpy is imported in the worker).
+    sys.path.insert(0, str(ROOT / "tests"))
+    from _pool_helpers import blas_threads
     import numpy  # noqa: F401  (parent has initialized BLAS with its default thread count)
     pool = make_pool(CFG, ROOT, 2)
     try:
-        assert pool.map(_blas_threads, range(2)) == [[1], [1]]
+        assert list(pool.map(blas_threads, range(4))) == [[1]] * 4
     finally:
-        pool.close()
-        pool.join()
+        pool.shutdown()
+
+
+def test_killed_worker_raises_instead_of_hanging():
+    # Final review: an OOM-killed worker made multiprocessing.Pool.imap wait forever.
+    import subprocess
+    code = ("import sys; sys.path[:0] = ['scripts', 'tests', '.']\n"
+            "import yaml\n"
+            "from make_dataset import make_pool\n"
+            "from _pool_helpers import die\n"
+            "if __name__ == '__main__':\n"
+            "    pool = make_pool(yaml.safe_load(open('configs/data.yaml')), '.', 2)\n"
+            "    try:\n"
+            "        list(pool.map(die, range(2)))\n"
+            "    except Exception as e:\n"
+            "        print('RAISED', type(e).__name__)\n"
+            "    finally:\n"
+            "        pool.shutdown(wait=False, cancel_futures=True)\n")
+    script = ROOT / ".superpowers" / "kill_probe.py"
+    script.parent.mkdir(exist_ok=True)
+    script.write_text(code)
+    out = subprocess.run([sys.executable, str(script)], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert "RAISED BrokenProcessPool" in out.stdout, out.stdout + out.stderr
+
+
+@needs_data
+def test_writer_error_stops_without_computing_the_rest(tmp_path, monkeypatch):
+    # Final review: on a writer exception, close()+join() waited for every queued utterance.
+    import time
+    import make_dataset
+    t0 = time.time()
+    run_split("val", CFG, ROOT, tmp_path / "full", limit=8, workers=2)
+    full = time.time() - t0
+
+    calls = {"n": 0}
+    real = make_dataset._write_flac
+
+    def failing(path, x, cfg):
+        calls["n"] += 1
+        if calls["n"] > 3:                  # first example's 3 files, then "disk full"
+            raise OSError("disk full")
+        real(path, x, cfg)
+    monkeypatch.setattr(make_dataset, "_write_flac", failing)
+    t0 = time.time()
+    with pytest.raises(OSError, match="disk full"):
+        run_split("val", CFG, ROOT, tmp_path / "fail", limit=8, workers=2)
+    assert time.time() - t0 < 0.7 * full, (time.time() - t0, full)

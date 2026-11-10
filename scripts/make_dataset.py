@@ -67,8 +67,14 @@ def pcm16_gain(x, max_peak):
 _W = {}
 
 
-def _init_worker(cfg, root):
+def _init_worker(cfg, root, single_thread=False):
     from src.preprocess import ensure_chirp_file
+    if single_thread:
+        # Belt and braces with the spawn environment (make_pool): a worker started after the
+        # parent restored its env still gets 1-thread BLAS, so output never depends on it.
+        os.environ.update({k: "1" for k in _THREAD_VARS})
+        from threadpoolctl import threadpool_limits
+        threadpool_limits(limits=1)
     _W.update(cfg=cfg, root=Path(root), chirp=ensure_chirp_file(Path(root) / cfg["chirp"]["file"], cfg))
 
 
@@ -117,18 +123,22 @@ _THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
 
 
 def make_pool(cfg, root, workers):
-    """Spawn-context worker pool whose processes start with OMP/MKL/OPENBLAS threads = 1.
+    """Spawn-context ProcessPoolExecutor whose workers run OMP/MKL/OPENBLAS threads = 1.
 
     The variables must be in a worker's environment before it imports numpy (BLAS sizes its
     thread pool at load): fork would inherit the parent's already-initialized 24-thread pools.
-    They are set only while the workers are started; the parent's environment is restored.
+    They are set while the executor starts its workers, and each worker also applies
+    threadpool_limits(1) in its initializer. A worker that dies (e.g. OOM-killed) makes the
+    executor raise BrokenProcessPool instead of hanging (multiprocessing.Pool loses the task).
     """
     import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
 
     saved = {k: os.environ.get(k) for k in _THREAD_VARS}
     os.environ.update({k: "1" for k in _THREAD_VARS})
     try:
-        return mp.get_context("spawn").Pool(workers, _init_worker, (cfg, str(root)))
+        return ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"),
+                                   initializer=_init_worker, initargs=(cfg, str(root), True))
     finally:
         for k, v in saved.items():
             if v is None:
@@ -183,7 +193,7 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
             w.writeheader()
         if workers > 1:
             pool = make_pool(cfg, root, workers)
-            results = pool.imap(_make_utterance, todo)
+            results = pool.map(_make_utterance, todo)      # ordered; raises if a worker dies
         else:
             # Same single-threaded BLAS as the workers, so serial output equals parallel output
             # bit for bit (multithreaded BLAS reductions round differently in the last bit).
@@ -206,11 +216,15 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
                     print(f"[{split} {n}] {meta['id']} {meta['channel']} snr {meta['snr_requested_db']:.1f} "
                           f"peak {meta['corr_peak']:.3f} resid {meta['align_residual_samples']} "
                           f"{'FAIL ' if meta['align_fail'] else ''}{meta['elapsed_s']:.1f}s", flush=True)
+        except BaseException:
+            if pool is not None:     # stop now: drop queued utterances instead of computing them
+                pool.shutdown(wait=False, cancel_futures=True)
+                pool = None
+            raise
         finally:
             if pool is not None:
-                pool.close()
-                pool.join()
-            else:
+                pool.shutdown()
+            elif workers <= 1:
                 limiter.restore_original_limits()
     return n
 
