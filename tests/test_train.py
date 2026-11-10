@@ -1,0 +1,137 @@
+"""Block 3 fine-tuning pieces: MR-STFT magnitude loss, paired crops, fixed val crops, resume."""
+import csv
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+import torch
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import train_demucs as td  # noqa: E402
+
+CFG = yaml.safe_load(open(ROOT / "configs" / "data.yaml"))
+FS = 16000
+
+
+def test_mrstft_loss_zero_for_identical_and_positive_otherwise():
+    x = torch.randn(2, FS)
+    assert td.mrstft_loss(x, x, CFG["train"]).item() == pytest.approx(0.0, abs=1e-5)
+    assert td.mrstft_loss(x + 0.3 * torch.randn(2, FS), x, CFG["train"]).item() > 0.1
+
+
+def test_mrstft_loss_ignores_phase_but_not_magnitude():
+    # Magnitude-only: rotating the analytic signal by 90 degrees (what carrier phase drift does) or
+    # a 3-sample shift costs a small fraction of what unrelated audio costs (measured ~0.45 and ~0.3
+    # vs ~4.1), while reshaping the spectrum costs more than unrelated audio. Catches a waveform (L1)
+    # term: it would add ~1.1 to the rotated case (ratio ~0.3).
+    from scipy.signal import hilbert
+    tc = CFG["train"]
+    x = torch.randn(1, 2 * FS)
+    rotated = torch.from_numpy(np.real(1j * hilbert(x[0].numpy()))).float()[None]
+    shifted = torch.roll(x, 3, dims=-1)
+    lowpassed = torch.from_numpy(np.convolve(x[0].numpy(), np.ones(8) / 8, "same")).float()[None]
+    unrelated = td.mrstft_loss(torch.randn(1, 2 * FS), x, tc).item()
+    assert td.mrstft_loss(rotated, x, tc).item() < 0.15 * unrelated
+    assert td.mrstft_loss(shifted, x, tc).item() < 0.15 * unrelated
+    assert td.mrstft_loss(lowpassed, x, tc).item() > unrelated
+
+
+def test_mrstft_loss_is_scale_invariant_with_rms_normalize():
+    x, y = torch.randn(2, FS), torch.randn(2, FS)
+    a = td.mrstft_loss(3.0 * y, x, CFG["train"]).item()
+    assert a == pytest.approx(td.mrstft_loss(y, x, CFG["train"]).item(), rel=1e-4)
+
+
+def test_mrstft_loss_has_gradient():
+    est = torch.randn(1, FS, requires_grad=True)
+    td.mrstft_loss(est, torch.randn(1, FS), CFG["train"]).backward()
+    assert est.grad is not None and torch.isfinite(est.grad).all() and est.grad.abs().sum() > 0
+
+
+def test_crop_pair_uses_the_same_offset():
+    rx, clean = np.arange(100000, dtype=np.float32), np.arange(100000, dtype=np.float32) * 2
+    r, c = td.crop_pair(rx, clean, 64000, np.random.default_rng(0))
+    assert len(r) == len(c) == 64000 and np.array_equal(c, 2 * r)
+
+
+def test_crop_pair_zero_pads_short_utterances():
+    r, c = td.crop_pair(np.ones(1000, np.float32), np.ones(1000, np.float32), 4000, np.random.default_rng(0))
+    assert len(r) == len(c) == 4000 and r[:1000].sum() == 1000 and r[1000:].sum() == 0
+
+
+def test_crop_pair_offsets_vary_with_rng_and_repeat_with_seed():
+    x = np.arange(100000, dtype=np.float32)
+    starts = {td.crop_pair(x, x, 64000, np.random.default_rng(s))[0][0] for s in range(10)}
+    assert len(starts) > 5
+    assert td.crop_pair(x, x, 64000, np.random.default_rng(3))[0][0] == td.crop_pair(x, x, 64000, np.random.default_rng(3))[0][0]
+
+
+# --- tiny end-to-end: one epoch, then resume to the second -----------------------------------
+
+def make_split(tmp, split, n):
+    d = tmp / "data" / split
+    d.mkdir(parents=True)
+    rows = []
+    rng = np.random.default_rng(len(split))
+    for k in range(n):
+        u = f"{split}{k}"
+        clean = 0.05 * rng.standard_normal(FS + 500 * k)
+        rx = np.stack([clean + 0.02 * rng.standard_normal(len(clean)) for _ in range(4)], axis=1)
+        sf.write(d / f"{u}_clean.flac", clean, FS, subtype="PCM_16")
+        sf.write(d / f"{u}_rx.flac", rx, FS, subtype="PCM_16")
+        rows.append({"id": u, "utt_id": u, "transcript": "HELLO WORLD", "rx_path": f"{u}_rx.flac",
+                     "clean_path": f"{u}_clean.flac"})
+    with open(d / "metadata.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def tiny_model():
+    from denoiser.demucs import Demucs
+    return Demucs(hidden=4, depth=2, resample=1)
+
+
+@pytest.fixture
+def tiny(tmp_path):
+    make_split(tmp_path, "train", 4)
+    make_split(tmp_path, "val", 2)
+    cfg = yaml.safe_load(open(ROOT / "configs" / "data.yaml"))
+    cfg["train"].update(crop_s=0.5, batch_size=2, val_wer_every=2, val_wer_n=2,
+                        checkpoints=str(tmp_path / "ckpt"), log=str(tmp_path / "log.csv"))
+    return tmp_path, cfg
+
+
+def run(tiny, epochs):
+    tmp, cfg = tiny
+    fake_asr = lambda items: ["hello world"] * len(items)
+    return td.train(cfg, tmp / "data", max_epochs=epochs, model_fn=tiny_model, asr=fake_asr, device="cpu")
+
+
+def test_train_logs_checkpoints_and_resumes(tiny):
+    tmp, cfg = tiny
+    run(tiny, 1)
+    log = list(csv.DictReader(open(tmp / "log.csv")))
+    assert [r["epoch"] for r in log] == ["1"]
+    assert {"epoch", "train_loss", "val_loss", "val_wer", "lr", "seconds"} <= set(log[0])
+    assert log[0]["val_wer"] == ""                       # WER only every val_wer_every epochs
+    assert (tmp / "ckpt" / "latest.pt").exists() and (tmp / "ckpt" / "best.pt").exists()
+    first = torch.load(tmp / "ckpt" / "latest.pt", weights_only=False)
+    run(tiny, 2)                                          # resumes at epoch 2, not from scratch
+    log = list(csv.DictReader(open(tmp / "log.csv")))
+    assert [r["epoch"] for r in log] == ["1", "2"]
+    assert float(log[1]["val_wer"]) == 0.0
+    second = torch.load(tmp / "ckpt" / "latest.pt", weights_only=False)
+    assert second["epoch"] == 2 and first["epoch"] == 1
+    assert any(not torch.equal(first["model"][k], second["model"][k]) for k in first["model"])
+
+
+def test_val_crops_are_fixed_across_epochs(tiny):
+    tmp, cfg = tiny
+    a = td.val_batches(cfg, tmp / "data")
+    b = td.val_batches(cfg, tmp / "data")
+    assert all(torch.equal(x[0], y[0]) and torch.equal(x[1], y[1]) for x, y in zip(a, b))

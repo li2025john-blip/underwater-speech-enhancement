@@ -4,6 +4,7 @@ same length as the example), then score with scripts/evaluate.py.
   raw              hydrophone `baselines.hydrophone` of each _rx.flac, unchanged
   wiener           STFT Wiener filter, noise PSD from the example's _gap.flac (same hydrophone)
   demucs_zeroshot  released dns64 (facebookresearch/denoiser), no training
+  demucs_finetuned dns64 architecture with the weights in {train.checkpoints}/best.pt (Block 3)
 
 Resumable: existing outputs are kept unless --force.
 
@@ -23,20 +24,28 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.enhance import peak_guard, wiener_filter  # noqa: E402
 
-METHODS = ["raw", "wiener", "demucs_zeroshot"]
+METHODS = ["raw", "wiener", "demucs_zeroshot", "demucs_finetuned"]
 _DEMUCS = {}
 
 
-def _demucs(cfg):
+def _demucs(cfg, method):
     import torch
     from denoiser import pretrained
 
-    if "model" not in _DEMUCS:
+    if _DEMUCS.get("method") != method:
         dev = "cuda" if torch.cuda.is_available() else "cpu"
-        model = getattr(pretrained, cfg["baselines"]["demucs_model"])().to(dev).eval()
+        model = getattr(pretrained, cfg["baselines"]["demucs_model"])()
+        if method == "demucs_finetuned":
+            ck = Path(cfg["train"]["checkpoints"])
+            ck = (ck if ck.is_absolute() else ROOT / ck) / "best.pt"
+            state = torch.load(ck, map_location="cpu", weights_only=False)
+            model.load_state_dict(state["model"])
+            print(f"loaded {ck} (epoch {state.get('epoch')})", flush=True)
+        model = model.to(dev).eval()
         if model.sample_rate != cfg["audio"]["fs"]:
             raise ValueError(f"demucs expects {model.sample_rate} Hz, data is {cfg['audio']['fs']} Hz")
-        _DEMUCS.update(model=model, dev=dev)
+        _DEMUCS.clear()
+        _DEMUCS.update(model=model, dev=dev, method=method)
     return _DEMUCS
 
 
@@ -45,10 +54,10 @@ def enhance(method, x, gap, cfg):
         return x
     if method == "wiener":
         return wiener_filter(x, gap, cfg["baselines"]["wiener"], cfg["audio"]["fs"])
-    if method == "demucs_zeroshot":
+    if method in ("demucs_zeroshot", "demucs_finetuned"):
         import torch
 
-        d = _demucs(cfg)
+        d = _demucs(cfg, method)
         with torch.no_grad():
             y = d["model"](torch.from_numpy(x).float()[None, None].to(d["dev"]))[0, 0].cpu().numpy()
         if len(y) != len(x):

@@ -125,6 +125,24 @@ baselines:                  # scripts/baselines.py (CLAUDE.md Block 2); outputs 
     dd_alpha: 0.98          # decision-directed smoothing
   demucs_model: dns64       # facebookresearch/denoiser pretrained, 16 kHz
 
+train:                      # scripts/train_demucs.py (CLAUDE.md Block 3): full fine-tuning of dns64
+  method: demucs_finetuned
+  hydrophone: 0
+  crop_s: 4.0               # random crops, same offset in rx and clean; shorter utterances zero-padded
+  batch_size: 8
+  lr: 1.0e-4                # Adam
+  amp_dtype: bfloat16       # torch.autocast on CUDA; the loss is computed in float32
+  max_epochs: 200           # upper bound; the --stop-at wall-clock time is the real budget
+  stft_fft: [512, 1024, 2048]   # multi-resolution STFT magnitude loss (Hann windows of the same size)
+  stft_hop: [128, 256, 512]
+  loss_rms_normalize: true  # estimate and target scaled to unit RMS per crop (channel gain/rx_gain vary)
+  val_seed: 230             # fixed validation crops
+  val_wer_every: 2          # epochs
+  val_wer_n: 50             # fixed val subset (full utterances) for WER
+  checkpoints: checkpoints/demucs_finetuned
+  log: results/train_log.csv
+  curves: results/train_curves.png
+
 whisper:
   model: small.en
   temperature: 0.0

@@ -121,3 +121,25 @@ def test_demucs_zeroshot_keeps_length_for_odd_sizes(tmp_path):
         x, _ = sf.read(data / "test_seen" / r["rx_path"])
         assert fs == FS and y.shape == (len(x),) and np.all(np.isfinite(y))
         assert np.max(np.abs(y)) <= 0.99 + 1e-4
+
+
+@needs_dns64
+def test_demucs_finetuned_loads_the_checkpoint(tmp_path):
+    # Catches: falling back to the released weights instead of train.checkpoints/best.pt. A dns64
+    # whose last decoder layer is zeroed outputs silence; the released model does not.
+    import copy
+    import torch
+    from denoiser import pretrained
+    import baselines
+    model = pretrained.dns64()
+    for p in model.decoder[-1].parameters():
+        torch.nn.init.zeros_(p)
+    torch.save({"model": model.state_dict(), "epoch": 1}, tmp_path / "best.pt")
+    cfg = copy.deepcopy(CFG)
+    cfg["train"]["checkpoints"] = str(tmp_path)
+    baselines._DEMUCS.clear()
+    data, rows = make_split(tmp_path)
+    baselines.run_method("demucs_finetuned", "test_seen", cfg, data, tmp_path / "outputs")
+    y, _ = sf.read(tmp_path / "outputs" / "demucs_finetuned" / "test_seen" / f"{rows[0]['id']}.flac")
+    assert np.max(np.abs(y)) == 0.0
+    baselines._DEMUCS.clear()
