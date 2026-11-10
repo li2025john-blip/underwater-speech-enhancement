@@ -75,8 +75,11 @@ Data locations (never committed):
 Create the layout above and `configs/data.yaml` with: band edges (300, 3400), target RMS,
 chirp (300→3400 Hz linear, 0.5 s) and gap (0.25 s), utterance duration bounds (3–12 s),
 split sizes, SNR range for train/val (uniform −5..30 dB), test SNR grid (−5, 0, 10, 20 dB),
-M (default 4), hydrophone indices per channel, train/held-out channel lists, channel time
-split (train/val: first 80% of each channel's duration; seen-test: last 20%), seed.
+M = 4, hydrophones = first 4 consecutive elements (indices 0–3) of every array,
+train/held-out **families** (train: purple, yellow, blue; held-out: black, pink — blue must stay
+in training as the only usable mobile/Doppler family), runs in use per family, channel time split
+for training families (train/val: first 70% of each run's duration; test_seen: last 30%;
+held-out families use the whole duration), seed.
 
 ### Step 1 — Channel inventory (assumptions A1, A2)
 `scripts/inventory_channels.py`: for every file in `data/channels/`, record carrier `fc`,
@@ -105,10 +108,17 @@ Compute `f_shift`; resample (`resample_poly`) to the channel sample rate (assert
 spectrum lies inside the channel band.
 
 ### Step 6 — Replay and noise
-Choose channel, fixed hydrophone set, and a start time inside the allowed time window for the
-split (see Step 0); `replay()`; `noisegen()` with the same `array_index`; scale noise:
+Choose the channel by sampling a family uniformly, then a run uniformly within that family
+(seeded), so families with many runs don't dominate. Families: train/val/test_seen use the training
+families; test_unseen uses the held-out families (milestone: black only; add pink once downloaded).
+Use hydrophones 0–3. Choose a start time so that the **entire** replay (chirp + gap + speech + max
+delay spread) fits inside the split's window: train/val in the first 70% of the run, test_seen in
+the last 30%, test_unseen anywhere in the run. Pass `start` (in samples at `params.fs_delay`)
+explicitly to `replay()`, which otherwise picks a random start. `noisegen()` with the same
+`array_index`, using a noise file chosen uniformly at random (seeded) from that run's
+`noise_files` in `results/channels.csv`; record the chosen file. Scale noise:
 `alpha = sqrt(Ps / (Pn · 10^(snr/10)))`, `r = y + alpha·w`. Train/val: random SNR; test: every
-utterance at each grid SNR. Check the docs for how `replay()` selects the start time.
+utterance at each grid SNR.
 
 ### Step 7 — Shift down
 Per hydrophone: `real(hilbert(r) · exp(−2jπ f_shift t))` → low-pass ~3.8 kHz → resample to
@@ -121,10 +131,11 @@ examples below a threshold as alignment failures.
 
 ### Step 9 — Save
 `data/processed/{split}/{id}_rx.flac` (M channels), `{id}_clean.flac` (1 channel),
-`metadata.csv` with: id, transcript, channel, hydrophones, start time, SNR (requested and
-measured), f_shift, alignment lag, correlation peak, failure flag, seed.
-Splits: `train`, `val`, `test_seen` (seen channels, last 20% of time), `test_unseen`
-(held-out channels). Generate test sets first.
+`metadata.csv` with: id, transcript, channel, noise file, hydrophones, start time, SNR
+(requested and measured), f_shift, alignment lag, correlation peak, failure flag, seed.
+Splits: `train`, `val` (training families, first 70% of time; dev-clean speakers),
+`test_seen` (training families, last 30% of time), `test_unseen` (held-out families, whole
+duration). Generate test sets first.
 
 ### Step 10 — QA (`scripts/check_dataset.py`); write outputs to `results/`
 1. SSB loopback with no channel: WER(original), WER(band-limited), WER(looped back) on 50
