@@ -88,7 +88,10 @@ channels:
     train_val_fraction: 0.7
 
 alignment:
-  min_corr_peak: 0.5        # normalized chirp correlation below this => alignment failure
+  # Normalized chirp correlation below this => alignment failure. Measured 2026-11-10: noise-only
+  # max 0.085 (all families); correctly aligned real examples >= 0.20 (purple at -5 dB; purple is
+  # only 0.4-0.6 even noise-free because multipath splits the chirp). 0.5 flagged correct alignments.
+  min_corr_peak: 0.15
   max_lag_s: 0.2            # chirp searched in rx[0 : max_lag + chirp] (replay delay <= ~45 ms + drift)
   reference_hydrophone: 0   # column of rx used for the chirp correlation (first hydrophone used)
   gap_guard_s: 0.06         # skip the chirp's multipath tail (max delay spread in use 45 ms) in the saved gap

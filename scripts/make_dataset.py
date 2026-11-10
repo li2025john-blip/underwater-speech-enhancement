@@ -175,10 +175,12 @@ def main():
     ap.add_argument("--limit", type=int, default=None, help="first N examples of the split")
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--config", default=ROOT / "configs/data.yaml")
+    ap.add_argument("--out", default=None, help="output root (default: paths.processed)")
     args = ap.parse_args()
     cfg = yaml.safe_load(open(args.config))
     workers = args.workers or cfg["generation"]["workers"]
-    n = run_split(args.split, cfg, ROOT, ROOT / cfg["paths"]["processed"], args.limit, workers)
+    out = Path(args.out) if args.out else ROOT / cfg["paths"]["processed"]
+    n = run_split(args.split, cfg, ROOT, out, args.limit, workers)
     print(f"{args.split}: {n} new examples")
 
 
