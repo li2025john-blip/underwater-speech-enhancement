@@ -1,0 +1,11 @@
+split,family,n,max_abs_measured_minus_requested_db,mean_audio_minus_requested_db,min_audio_minus_requested_db,max_audio_minus_requested_db
+test_seen,purple,92,0.0000,0.5911,0.0441,1.3604
+test_seen,yellow,48,0.0000,0.5360,0.0844,0.9891
+test_seen,blue,60,0.0000,0.7564,0.1186,1.3071
+test_unseen,black,200,0.0000,0.9240,0.1833,1.5601
+val,purple,3,0.0000,1.1815,1.0509,1.4182
+val,yellow,2,0.0000,1.2179,0.9662,1.4696
+val,blue,3,0.0000,0.8544,0.7460,0.9962
+train,purple,2,0.0000,0.3968,0.3507,0.4428
+train,yellow,4,0.0000,0.2193,0.1250,0.3748
+train,blue,2,0.0000,0.2829,0.2185,0.3474

@@ -1,0 +1,4 @@
+10.2 noise-free replays for listening (audio is not committed; regenerate with `python scripts/check_dataset.py listen`)
+1089-134686-0000_yellow_yellow_1: noise-free replay through yellow_1 (start 38.45552 s), corr peak 0.896, residual 0 samples; files data/qa/listen/1089-134686-0000_yellow_yellow_1_noisefree_rx.flac (4 ch) and _clean.flac
+1089-134686-0002_blue_blue_1: noise-free replay through blue_1 (start 38.2543872 s), corr peak 0.582, residual 2 samples; files data/qa/listen/1089-134686-0002_blue_blue_1_noisefree_rx.flac (4 ch) and _clean.flac
+1089-134686-0024_purple_purple_3: noise-free replay through purple_3 (start 38.3184384 s), corr peak 0.405, residual 26 samples; files data/qa/listen/1089-134686-0024_purple_purple_3_noisefree_rx.flac (4 ch) and _clean.flac

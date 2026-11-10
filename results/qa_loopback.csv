@@ -1,0 +1,7 @@
+condition,n,wer,median_ser_db,min_ser_db
+original (full band),50,0.0274,nan,nan
+band-limited (clean target),50,0.0311,nan,nan
+loopback purple (f_shift 10650 Hz),50,0.0361,37.9973,31.5742
+loopback yellow (f_shift 11150 Hz),50,0.0361,37.5185,31.1297
+loopback blue (f_shift 11150 Hz),50,0.0361,37.5185,31.1297
+loopback black (f_shift 16150 Hz),50,0.0361,32.0924,26.2642

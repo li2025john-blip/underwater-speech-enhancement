@@ -1,0 +1,4 @@
+workers,bench_utterances,bench_speech_s,wall_s,wall_s_per_utterance,wall_s_per_speech_s,projected_full_set_h,full_set_utterances,full_set_examples
+1,12,74.3400,90.7995,7.5666,1.2214,6.7956,2600,3800
+6,12,74.3400,58.5983,4.8832,0.7882,4.3856,2600,3800
+8,12,74.3400,48.1729,4.0144,0.6480,3.6054,2600,3800

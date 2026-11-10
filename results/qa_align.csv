@@ -1,0 +1,6 @@
+family,n,fail_rate,truncated_rate,corr_peak_min,corr_peak_median,lag_median,lag_max,residual_abs_median_samples,residual_abs_p90_samples,residual_abs_max_samples,residual_abs_max_ms
+purple,97,0.0000,0.0000,0.1871,0.4173,49.0000,74,13.0000,62.0000,106,6.6250
+yellow,54,0.0000,0.0000,0.3477,0.6905,81.0000,83,1.0000,1.0000,1,0.0625
+blue,65,0.0154,0.0000,0.1370,0.5050,265.0000,300,2.0000,15.0000,18,1.1250
+black,200,0.0000,0.0000,0.1946,0.6170,10.0000,28,5.0000,10.0000,12,0.7500
+all,416,0.0024,0.0000,nan,nan,nan,nan,nan,nan,nan,nan
