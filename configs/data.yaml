@@ -40,6 +40,9 @@ splits:
 snr:
   train_val_uniform_db: [-5.0, 30.0]
   test_grid_db: [-5, 0, 10, 20]
+  # In-band SNR (CLAUDE.md): Ps, Pn after band-pass to f_shift + clean_target.band_hz,
+  # over the speech region, averaged across hydrophones.
+  bandpass_order: 8
 
 ssb:
   # f_shift = fc - band_center, band_center = mean(clean_target.band_hz) = 1850 Hz
@@ -68,6 +71,7 @@ channels:
     black:  [black]
     pink:   []
   hydrophones: [0, 1, 2, 3] # first M consecutive elements (0-based) of every array
+  drift_margin_s: 0.05      # room beyond delay taps for phi_hat delay drift (checked after replay)
   # Example sampling: family uniform, then run uniform within family (seeded), so
   # families with many runs don't dominate.
   sampling: family_then_run
