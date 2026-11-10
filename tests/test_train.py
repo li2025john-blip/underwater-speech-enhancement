@@ -116,15 +116,18 @@ def test_train_logs_checkpoints_and_resumes(tiny):
     tmp, cfg = tiny
     run(tiny, 1)
     log = list(csv.DictReader(open(tmp / "log.csv")))
-    assert [r["epoch"] for r in log] == ["1"]
-    assert {"epoch", "train_loss", "val_loss", "val_wer", "lr", "seconds"} <= set(log[0])
-    assert log[0]["val_wer"] == ""                       # WER only every val_wer_every epochs
+    # epoch 0 = the initial (zero-shot) model: the reference for the "val WER worse than
+    # demucs_zeroshot" fallback rule; no training loss yet.
+    assert [r["epoch"] for r in log] == ["0", "1"]
+    assert log[0]["train_loss"] == "" and float(log[0]["val_wer"]) == 0.0 and float(log[0]["val_loss"]) > 0
+    assert {"epoch", "train_loss", "val_loss", "val_wer", "lr", "seconds"} <= set(log[1])
+    assert log[1]["val_wer"] == ""                       # WER only every val_wer_every epochs
     assert (tmp / "ckpt" / "latest.pt").exists() and (tmp / "ckpt" / "best.pt").exists()
     first = torch.load(tmp / "ckpt" / "latest.pt", weights_only=False)
     run(tiny, 2)                                          # resumes at epoch 2, not from scratch
     log = list(csv.DictReader(open(tmp / "log.csv")))
-    assert [r["epoch"] for r in log] == ["1", "2"]
-    assert float(log[1]["val_wer"]) == 0.0
+    assert [r["epoch"] for r in log] == ["0", "1", "2"]   # no second epoch-0 row on resume
+    assert float(log[2]["val_wer"]) == 0.0
     second = torch.load(tmp / "ckpt" / "latest.pt", weights_only=False)
     assert second["epoch"] == 2 and first["epoch"] == 1
     assert any(not torch.equal(first["model"][k], second["model"][k]) for k in first["model"])
@@ -135,3 +138,16 @@ def test_val_crops_are_fixed_across_epochs(tiny):
     a = td.val_batches(cfg, tmp / "data")
     b = td.val_batches(cfg, tmp / "data")
     assert all(torch.equal(x[0], y[0]) and torch.equal(x[1], y[1]) for x, y in zip(a, b))
+
+
+def test_plot_curves_handles_epoch_0_row(tmp_path):
+    log = tmp_path / "log.csv"
+    with open(log, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=td.LOG_FIELDS)
+        w.writeheader()
+        w.writerow(dict.fromkeys(td.LOG_FIELDS, "") | {"epoch": 0, "val_loss": 6.7, "val_wer": 0.4})
+        for e in (1, 2):
+            w.writerow(dict.fromkeys(td.LOG_FIELDS, "") | {"epoch": e, "train_loss": 6.5, "val_loss": 6.6,
+                                                           "val_wer": 0.38 if e == 2 else ""})
+    td.plot_curves(log, tmp_path / "c.png")
+    assert (tmp_path / "c.png").stat().st_size > 5000

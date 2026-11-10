@@ -163,6 +163,43 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
     print(f"train {len(train_items)} utterances, val {len(val_items)} (WER subset {len(wsub)}), "
           f"crop {tc['crop_s']} s, batch {tc['batch_size']}, device {device}", flush=True)
 
+    def validate(epoch):
+        nonlocal asr
+        model.eval()
+        with torch.no_grad():
+            vl = []
+            for x, y in vb:
+                with _autocast(device, tc):
+                    est = model(x.to(device)[:, None])[:, 0]
+                vl.append(mrstft_loss(est, y.to(device), tc).item() * len(x))
+            val_loss = sum(vl) / sum(len(x) for x, _ in vb)
+        val_wer = ""
+        if epoch % tc["val_wer_every"] == 0:      # includes epoch 0
+            if asr is None:
+                from src.asr import transcribe
+                asr = lambda its: transcribe([a for _, a in its], cfg)
+            hyps = asr([(i, enhance_full(model, _f32(rx), device)) for i, _, rx, _ in wsub])
+            val_wer = round(corpus_wer([t for _, t, _, _ in wsub], hyps), 6)
+        return round(val_loss, 6), val_wer
+
+    def log_row(epoch, train_loss, val_loss, val_wer, t0):
+        row = {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, "val_wer": val_wer,
+               "lr": tc["lr"], "batch_size": tc["batch_size"], "n_train": len(train_items),
+               "seconds": round(time.time() - t0, 1)}
+        new = not log.exists()
+        with open(log, "a", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=LOG_FIELDS)
+            if new:
+                w.writeheader()
+            w.writerow(row)
+        return row
+
+    if start == 1:          # fresh run: epoch 0 = the initial (zero-shot) model, the fallback reference
+        t0 = time.time()
+        vl0, vw0 = validate(0)
+        log_row(0, "", vl0, vw0, t0)
+        print(f"epoch 0 (initial model): val {vl0:.4f}  val WER {100 * vw0:.1f}%", flush=True)
+
     for epoch in range(start, max_epochs + 1):
         if stop_at is not None and dt.datetime.now() >= stop_at:
             print(f"stop time {stop_at:%H:%M} reached before epoch {epoch}", flush=True)
@@ -183,30 +220,8 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
             loss.backward()
             opt.step()
             losses.append(loss.item())
-        model.eval()
-        with torch.no_grad():
-            vl = []
-            for x, y in vb:
-                with _autocast(device, tc):
-                    est = model(x.to(device)[:, None])[:, 0]
-                vl.append(mrstft_loss(est, y.to(device), tc).item() * len(x))
-            val_loss = sum(vl) / sum(len(x) for x, _ in vb)
-        val_wer = ""
-        if epoch % tc["val_wer_every"] == 0:
-            if asr is None:
-                from src.asr import transcribe
-                asr = lambda its: transcribe([a for _, a in its], cfg)
-            hyps = asr([(i, enhance_full(model, _f32(rx), device)) for i, _, rx, _ in wsub])
-            val_wer = round(corpus_wer([t for _, t, _, _ in wsub], hyps), 6)
-        row = {"epoch": epoch, "train_loss": round(float(np.mean(losses)), 6), "val_loss": round(val_loss, 6),
-               "val_wer": val_wer, "lr": tc["lr"], "batch_size": tc["batch_size"], "n_train": len(train_items),
-               "seconds": round(time.time() - t0, 1)}
-        new = not log.exists()
-        with open(log, "a", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=LOG_FIELDS)
-            if new:
-                w.writeheader()
-            w.writerow(row)
+        val_loss, val_wer = validate(epoch)
+        log_row(epoch, round(float(np.mean(losses)), 6), val_loss, val_wer, t0)
         improved = val_loss < best
         best = min(best, val_loss)
         state = {"model": model.state_dict(), "opt": opt.state_dict(), "epoch": epoch, "best_val": best,
@@ -214,9 +229,9 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         _save(state, ck / "latest.pt")
         if improved:
             _save(state, ck / "best.pt")
-        print(f"epoch {epoch}: train {row['train_loss']:.4f}  val {row['val_loss']:.4f}"
+        print(f"epoch {epoch}: train {np.mean(losses):.4f}  val {val_loss:.4f}"
               f"{'  val WER ' + f'{100 * val_wer:.1f}%' if val_wer != '' else ''}"
-              f"{'  *best*' if improved else ''}  ({row['seconds']} s)", flush=True)
+              f"{'  *best*' if improved else ''}  ({time.time() - t0:.1f} s)", flush=True)
     return ck / "best.pt"
 
 
@@ -228,14 +243,16 @@ def plot_curves(log_path, fig_path):
     rows = list(csv.DictReader(open(log_path)))
     ep = [int(r["epoch"]) for r in rows]
     fig, (a, b) = plt.subplots(1, 2, figsize=(9, 3.4), constrained_layout=True)
-    a.plot(ep, [float(r["train_loss"]) for r in rows], color="#2a78d6", lw=2, label="train")
-    a.plot(ep, [float(r["val_loss"]) for r in rows], color="#eb6834", lw=2, label="val (fixed crops)")
+    tr = [(int(r["epoch"]), float(r["train_loss"])) for r in rows if r["train_loss"] != ""]
+    if tr:
+        a.plot(*zip(*tr), color="#2a78d6", lw=2, label="train")
+    a.plot(ep, [float(r["val_loss"]) for r in rows], color="#eb6834", lw=2, label="val (fixed crops; epoch 0 = zero-shot)")
     a.set_title("MR-STFT magnitude loss", fontsize=9.5, loc="left")
     a.legend(frameon=False, fontsize=8)
     w = [(int(r["epoch"]), 100 * float(r["val_wer"])) for r in rows if r["val_wer"] != ""]
     if w:
         b.plot(*zip(*w), color="#eb6834", lw=2, marker="o", ms=5, mec="white", mew=1.5)
-    b.set_title("val WER (%), fixed 50-utterance subset", fontsize=9.5, loc="left")
+    b.set_title("val WER (%), fixed 50-utterance subset (epoch 0 = zero-shot)", fontsize=9.5, loc="left")
     for ax in (a, b):
         ax.set_xlabel("epoch", fontsize=8.5, color="#52514e")
         ax.tick_params(labelsize=8, colors="#52514e")

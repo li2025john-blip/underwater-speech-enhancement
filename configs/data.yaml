@@ -129,7 +129,9 @@ train:                      # scripts/train_demucs.py (CLAUDE.md Block 3): full 
   method: demucs_finetuned
   hydrophone: 0
   crop_s: 4.0               # random crops, same offset in rx and clean; shorter utterances zero-padded
-  batch_size: 8
+  batch_size: 16            # spec: start at 8. Measured: 8 -> 1.8 GiB, 16 -> 3.1 GiB at 68 crops/s, 24 and 32 no faster
+                            # (66-71 crops/s, 4.4 and 5.6 GiB). 16 = most updates per epoch at full speed, with
+                            # headroom for the in-process Whisper used for val WER.
   lr: 1.0e-4                # Adam
   amp_dtype: bfloat16       # torch.autocast on CUDA; the loss is computed in float32
   max_epochs: 200           # upper bound; the --stop-at wall-clock time is the real budget
