@@ -104,9 +104,13 @@ One fixed chirp (save `chirp.npy`), followed by 0.25 s silence, then speech. The
 a noise-only segment for the Wiener baseline.
 
 ### Step 5 — Shift up
-Compute `f_shift`; resample (`resample_poly`) to the channel sample rate (assert it exceeds
-`2·(f_shift + 3400)`); SSB up: `real(hilbert(x) · exp(2jπ f_shift t))`. Assert/plot once that the
-spectrum lies inside the channel band.
+Compute `f_shift`; resample (`resample_poly`) to a fixed passband rate of 48 kHz
+(`ssb.fs_passband_hz`, = 3 × 16 kHz) for every channel, asserting it exceeds `2·(f_shift + 3400)`.
+`replay()` takes a real passband signal at any `fs` and resamples to `fs_delay` internally, so the
+passband rate is ours to choose; `fs_delay` itself is a baseband rate and too low for passband.
+Any channel with `fc + 1550 Hz > 24 kHz` would need a higher rate (the Nyquist check enforces this).
+SSB up: `real(hilbert(x) · exp(2jπ f_shift t))`. Assert/plot once that the spectrum lies inside the
+channel band.
 
 ### Step 6 — Replay and noise
 Choose the channel by sampling a family uniformly, then a run uniformly within that family
