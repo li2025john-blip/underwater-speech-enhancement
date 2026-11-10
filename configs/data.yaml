@@ -116,6 +116,15 @@ evaluation:                 # scripts/evaluate.py (CLAUDE.md Block 1); every met
   # fixed plot colour per method (reference categorical palette, slots 1-4 in order)
   method_colors: {raw: "#2a78d6", wiener: "#eb6834", demucs_zeroshot: "#1baf7a", demucs_finetuned: "#eda100"}
 
+baselines:                  # scripts/baselines.py (CLAUDE.md Block 2); outputs under evaluation.outputs
+  hydrophone: 0             # single-channel input for every baseline
+  wiener:                   # STFT Wiener filter, decision-directed a-priori SNR (Ephraim-Malah);
+    n_fft: 512              # values fixed a priori (32 ms Hann, 75% overlap), not tuned on any test set
+    hop: 128
+    gain_floor: 0.1         # minimum amplitude gain (-20 dB)
+    dd_alpha: 0.98          # decision-directed smoothing
+  demucs_model: dns64       # facebookresearch/denoiser pretrained, 16 kHz
+
 whisper:
   model: small.en
   temperature: 0.0

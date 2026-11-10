@@ -1,0 +1,123 @@
+"""Block 2 baselines: raw (hydrophone 0), STFT Wiener (noise PSD from the gap), zero-shot Demucs."""
+import csv
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+import yaml
+from scipy.signal import butter, sosfiltfilt
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT))
+from src.enhance import peak_guard, wiener_filter  # noqa: E402
+
+CFG = yaml.safe_load(open(ROOT / "configs" / "data.yaml"))
+FS = 16000
+WC = CFG["baselines"]["wiener"]
+
+
+def speechlike(n, seed=0):
+    """Band-limited noise with a 4 Hz on/off envelope (pauses give the Wiener filter work to do)."""
+    x = sosfiltfilt(butter(6, [300, 3400], "bandpass", fs=FS, output="sos"),
+                    np.random.default_rng(seed).standard_normal(n))
+    return x * (np.sin(2 * np.pi * 4 * np.arange(n) / FS) > 0)
+
+
+def snr_db(clean, est):
+    g = np.dot(est, clean) / np.dot(clean, clean)
+    return 10 * np.log10(np.sum((g * clean) ** 2) / np.sum((est - g * clean) ** 2))
+
+
+def test_wiener_improves_snr_with_gap_noise_estimate():
+    # Catches: noise PSD not used (gain 1 everywhere -> +0 dB). The in-band "speech" here is
+    # broadband noise at about +6 dB local SNR, so the decision-directed filter (alpha 0.98) gains
+    # only about +2.3 dB, mostly out of band and in the pauses; the noise-only test pins the floor.
+    clean = 0.1 * speechlike(3 * FS)
+    noise = 0.05 * np.random.default_rng(1).standard_normal(4 * FS)
+    noisy, gap = clean + noise[:3 * FS], noise[3 * FS:]
+    out = wiener_filter(noisy, gap, WC)
+    assert snr_db(clean, out) > snr_db(clean, noisy) + 1.5
+
+
+def test_wiener_noise_only_is_attenuated_to_about_the_floor():
+    noise = 0.05 * np.random.default_rng(2).standard_normal(4 * FS)
+    out = wiener_filter(noise[:3 * FS], noise[3 * FS:], WC)
+    att = 20 * np.log10(np.std(out) / np.std(noise[:3 * FS]))
+    assert -24 < att < -10                  # floor is -20 dB amplitude; never below it by much
+
+
+def test_wiener_keeps_length_and_silent_gap_is_safe():
+    x = 0.1 * speechlike(FS + 37)
+    out = wiener_filter(x, np.zeros(4000), WC)
+    assert out.shape == x.shape and np.all(np.isfinite(out))
+    assert np.allclose(out, x, atol=1e-3)   # no noise estimate -> (nearly) pass-through
+
+
+def test_peak_guard_only_scales_when_needed():
+    x = np.array([0.5, -1.4, 0.2])
+    np.testing.assert_allclose(peak_guard(x, 0.99), x * 0.99 / 1.4)
+    y = np.array([0.5, -0.9])
+    assert peak_guard(y, 0.99) is y
+
+
+# --- run_method on a tiny fake split ----------------------------------------------------------
+
+def make_split(tmp, n=3):
+    d = tmp / "data" / "test_seen"
+    d.mkdir(parents=True)
+    rows = []
+    for k in range(n):
+        i = f"u{k}_snr+0"
+        rx = np.stack([0.1 * speechlike(FS + 100 * k, seed=k) + 0.01 * c for c in range(4)], axis=1)
+        sf.write(d / f"{i}_rx.flac", rx, FS, subtype="PCM_16")
+        sf.write(d / f"{i}_gap.flac", 0.01 * np.random.default_rng(k).standard_normal((3000, 4)), FS, subtype="PCM_16")
+        rows.append({"id": i, "rx_path": f"{i}_rx.flac", "gap_path": f"{i}_gap.flac"})
+    with open(d / "metadata.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    return tmp / "data", rows
+
+
+def test_raw_is_hydrophone_0_and_resumes(tmp_path):
+    from baselines import run_method
+    data, rows = make_split(tmp_path)
+    out = tmp_path / "outputs"
+    assert run_method("raw", "test_seen", CFG, data, out) == 3
+    for r in rows:
+        y, fs = sf.read(out / "raw" / "test_seen" / f"{r['id']}.flac")
+        x, _ = sf.read(data / "test_seen" / r["rx_path"])
+        assert fs == FS and y.ndim == 1
+        np.testing.assert_array_equal(y, x[:, 0])          # hydrophone 0, bit-exact through PCM_16
+    assert run_method("raw", "test_seen", CFG, data, out) == 0  # resume: nothing to redo
+    assert run_method("raw", "test_seen", CFG, data, out, force=True) == 3
+
+
+def test_wiener_method_writes_same_length_outputs(tmp_path):
+    from baselines import run_method
+    data, rows = make_split(tmp_path)
+    run_method("wiener", "test_seen", CFG, data, tmp_path / "outputs")
+    for r in rows:
+        y, _ = sf.read(tmp_path / "outputs" / "wiener" / "test_seen" / f"{r['id']}.flac")
+        x, _ = sf.read(data / "test_seen" / r["rx_path"])
+        assert y.shape == (len(x),)
+
+
+needs_dns64 = pytest.mark.skipif(not list(Path.home().glob(".cache/torch/hub/checkpoints/dns64-*.th")),
+                                 reason="dns64 weights not downloaded")
+
+
+@needs_dns64
+def test_demucs_zeroshot_keeps_length_for_odd_sizes(tmp_path):
+    # Demucs pads to a valid length internally; outputs must still match the input sample for sample.
+    from baselines import run_method
+    data, rows = make_split(tmp_path)
+    run_method("demucs_zeroshot", "test_seen", CFG, data, tmp_path / "outputs")
+    for r in rows:
+        y, fs = sf.read(tmp_path / "outputs" / "demucs_zeroshot" / "test_seen" / f"{r['id']}.flac")
+        x, _ = sf.read(data / "test_seen" / r["rx_path"])
+        assert fs == FS and y.shape == (len(x),) and np.all(np.isfinite(y))
+        assert np.max(np.abs(y)) <= 0.99 + 1e-4

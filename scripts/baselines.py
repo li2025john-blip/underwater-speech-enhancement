@@ -1,0 +1,103 @@
+"""Block 2 baselines -> {evaluation.outputs}/{method}/{split}/{id}.flac (1 channel, 16 kHz,
+same length as the example), then score with scripts/evaluate.py.
+
+  raw              hydrophone `baselines.hydrophone` of each _rx.flac, unchanged
+  wiener           STFT Wiener filter, noise PSD from the example's _gap.flac (same hydrophone)
+  demucs_zeroshot  released dns64 (facebookresearch/denoiser), no training
+
+Resumable: existing outputs are kept unless --force.
+
+  python scripts/baselines.py --method wiener --splits test_seen test_unseen
+"""
+import argparse
+import csv
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from src.enhance import peak_guard, wiener_filter  # noqa: E402
+
+METHODS = ["raw", "wiener", "demucs_zeroshot"]
+_DEMUCS = {}
+
+
+def _demucs(cfg):
+    import torch
+    from denoiser import pretrained
+
+    if "model" not in _DEMUCS:
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        model = getattr(pretrained, cfg["baselines"]["demucs_model"])().to(dev).eval()
+        if model.sample_rate != cfg["audio"]["fs"]:
+            raise ValueError(f"demucs expects {model.sample_rate} Hz, data is {cfg['audio']['fs']} Hz")
+        _DEMUCS.update(model=model, dev=dev)
+    return _DEMUCS
+
+
+def enhance(method, x, gap, cfg):
+    if method == "raw":
+        return x
+    if method == "wiener":
+        return wiener_filter(x, gap, cfg["baselines"]["wiener"], cfg["audio"]["fs"])
+    if method == "demucs_zeroshot":
+        import torch
+
+        d = _demucs(cfg)
+        with torch.no_grad():
+            y = d["model"](torch.from_numpy(x).float()[None, None].to(d["dev"]))[0, 0].cpu().numpy()
+        if len(y) != len(x):
+            raise ValueError(f"demucs output length {len(y)} != input length {len(x)}")
+        return y.astype(np.float64)
+    raise ValueError(f"unknown method {method!r}")
+
+
+def run_method(method, split, cfg, data_root, outputs_root, force=False):
+    """Write one output per example of split; returns the number written."""
+    h = cfg["baselines"]["hydrophone"]
+    src = Path(data_root) / split
+    out = Path(outputs_root) / method / split
+    out.mkdir(parents=True, exist_ok=True)
+    with open(src / "metadata.csv", newline="") as f:
+        meta = list(csv.DictReader(f))
+    n = 0
+    for k, m in enumerate(meta):
+        path = out / f"{m['id']}.flac"
+        if path.exists() and not force:
+            continue
+        x = sf.read(src / m["rx_path"])[0][:, h]
+        gap = sf.read(src / m["gap_path"])[0][:, h] if method == "wiener" else None
+        y = x if method == "raw" else peak_guard(enhance(method, x, gap, cfg), cfg["audio"]["max_peak"])
+        tmp = path.with_name(path.name + ".partial")
+        sf.write(tmp, y, cfg["audio"]["fs"], subtype=cfg["audio"]["subtype"], format="FLAC")
+        os.replace(tmp, path)
+        n += 1
+        if n % 100 == 0:
+            print(f"  [{method} {split}] {k + 1}/{len(meta)}", flush=True)
+    return n
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--method", required=True, choices=METHODS)
+    ap.add_argument("--splits", nargs="+", default=["test_seen", "test_unseen"])
+    ap.add_argument("--config", default=ROOT / "configs" / "data.yaml")
+    ap.add_argument("--data", default=None, help="dataset root (default: paths.processed)")
+    ap.add_argument("--outputs", default=None, help="outputs root (default: evaluation.outputs)")
+    ap.add_argument("--force", action="store_true")
+    a = ap.parse_args()
+    cfg = yaml.safe_load(open(a.config))
+    data = Path(a.data or ROOT / cfg["paths"]["processed"])
+    outputs = Path(a.outputs or ROOT / cfg["evaluation"]["outputs"])
+    for split in a.splits:
+        n = run_method(a.method, split, cfg, data, outputs, a.force)
+        print(f"{a.method} {split}: {n} outputs written to {outputs / a.method / split}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
