@@ -226,3 +226,4 @@ checkpoints/
 *.pt
 *.mat
 data
+.superpowers/
