@@ -53,13 +53,12 @@ channels:
   # blue must stay in training: only usable mobile family (Doppler).
   train_families: [purple, yellow, blue]
   held_out_families: [black, pink]
-  # Runs in use per family (must be downloaded to paths.channels). Extend as downloads
-  # finish, in this priority: yellow_4, purple_4, blue_2; pink_1 last.
+  # Runs in use per family (must be downloaded to paths.channels). pink_1 is next.
   # pink is empty for the milestone => test_unseen = black only.
   runs:
-    purple: [purple_3]
-    yellow: [yellow_1]
-    blue:   [blue_1]
+    purple: [purple_3, purple_4]
+    yellow: [yellow_1, yellow_4]
+    blue:   [blue_1, blue_2]
     black:  [black]
     pink:   []
   hydrophones: [0, 1, 2, 3] # first M consecutive elements (0-based) of every array
