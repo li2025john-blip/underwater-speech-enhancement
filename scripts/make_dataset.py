@@ -9,8 +9,9 @@ SSB down (7) -> chirp alignment + crop (8) -> save (9):
   {utt}_clean.flac  clean target (one per utterance; the test SNR grid shares it)
   metadata.csv    one row per example (seed and every random choice recorded)
 
-Example ids: {utt} for train/val, {utt}_snr{+d} for the test grid. Resumable: ids already in
-metadata.csv are skipped. Never overwrites a file it has not recorded (raises instead).
+Example ids: {utt} for train/val, {utt}_snr{+d} for the test grid (one channel draw and noise
+realization per utterance, shared by its grid SNRs). Resumable: ids already in metadata.csv
+are skipped. Never overwrites a file it has not recorded (raises instead).
 Deterministic per example (seeded by hash), so parallel output equals serial output.
 """
 import argparse
@@ -33,7 +34,8 @@ FIELDS = ["id", "utt_id", "split", "transcript", "speaker", "duration_s", "rx_pa
           "gap_path", "family", "channel", "noise_file", "hydrophones", "start", "start_s",
           "run_samples", "replay_samples", "fs_passband_hz", "f_shift_hz", "snr_requested_db",
           "snr_measured_db", "speech_power", "noise_power", "noise_alpha", "align_lag",
-          "speech_start", "corr_peak", "align_fail", "truncated", "rx_gain", "seed",
+          "speech_start", "corr_peak", "align_fail", "truncated", "align_residual_samples",
+          "snr_audio_db", "rx_gain", "seed",
           "uwa_channels_version", "elapsed_s"]
 
 
@@ -47,10 +49,11 @@ def example_id(utt_id, snr):
 
 
 def example_jobs(split, rows, grid):
-    """(manifest row, snr) per example: test splits use every grid SNR per utterance."""
+    """One job per utterance: (row, snrs). Test splits mix one channel draw at every grid SNR;
+    train/val have one example with the SNR drawn from the example's seed ([None])."""
     if split.startswith("test"):
-        return [(r, s) for r in rows for s in grid]
-    return [(r, None) for r in rows]
+        return [(r, list(grid)) for r in rows]
+    return [(r, [None]) for r in rows]
 
 
 def pcm16_gain(x, max_peak):
@@ -69,38 +72,69 @@ def _init_worker(cfg, root):
     _W.update(cfg=cfg, root=Path(root), chirp=ensure_chirp_file(Path(root) / cfg["chirp"]["file"], cfg))
 
 
-def _make_example(job):
+def _make_utterance(job):
+    """All examples of one utterance: one channel draw + noise realization, mixed per SNR."""
     import importlib.metadata
 
-    from src.channel import simulate_example
+    from src.channel import mix_at_snr, simulate_channel
     from src.preprocess import align_and_crop, assemble_tx, clean_target
-    from src.ssb import shift_down_to_audio
 
-    split, row, snr = job
+    split, row, snrs = job
     cfg, root, chirp = _W["cfg"], _W["root"], _W["chirp"]
     t0 = time.time()
     clean = clean_target(root / row["path"], cfg)
     tx, s0 = assemble_tx(clean, chirp, cfg)
-    ex = simulate_example(tx, s0, len(clean), cfg, split, row["id"], snr, root)
-    m = ex["meta"]
-    rx16 = shift_down_to_audio(ex["r"], cfg, m["f_shift_hz"])
-    al = align_and_crop(rx16, chirp, len(clean), cfg)
-    gain = pcm16_gain(np.concatenate([al["rx"], al["gap"]]), cfg["audio"]["max_peak"])
-    eid = example_id(row["id"], snr)
-    meta = {
-        **{k: m[k] for k in ("family", "channel", "noise_file", "hydrophones", "start", "start_s",
-                             "run_samples", "replay_samples", "fs_passband_hz", "f_shift_hz",
-                             "snr_requested_db", "snr_measured_db", "speech_power", "noise_power",
-                             "noise_alpha", "seed")},
-        "id": eid, "utt_id": row["id"], "split": split, "transcript": row["transcript"],
-        "speaker": row["speaker"], "duration_s": len(clean) / cfg["audio"]["fs"],
-        "rx_path": f"{eid}_rx.flac", "gap_path": f"{eid}_gap.flac", "clean_path": f"{row['id']}_clean.flac",
-        "align_lag": al["lag"], "speech_start": al["speech_start"], "corr_peak": al["corr_peak"],
-        "align_fail": al["fail"], "truncated": al["truncated"], "rx_gain": gain,
-        "uwa_channels_version": importlib.metadata.version("uwa-channels"),
-        "elapsed_s": round(time.time() - t0, 3),
-    }
-    return meta, clean, gain * al["rx"], gain * al["gap"]
+    sim = simulate_channel(tx, s0, len(clean), cfg, split, row["id"], root)
+    t_sim = time.time() - t0
+    version = importlib.metadata.version("uwa-channels")
+    out = []
+    for snr in snrs:
+        t1 = time.time()
+        mix = mix_at_snr(sim, sim["meta"]["snr_random_db"] if snr is None else snr, cfg)
+        m = mix["meta"]
+        al = align_and_crop(mix["r16"], chirp, len(clean), cfg)
+        gain = pcm16_gain(np.concatenate([al["rx"], al["gap"]]), cfg["audio"]["max_peak"])
+        eid = example_id(row["id"], snr)
+        meta = {
+            **{k: m[k] for k in ("family", "channel", "noise_file", "hydrophones", "start", "start_s",
+                                 "run_samples", "replay_samples", "fs_passband_hz", "f_shift_hz",
+                                 "snr_requested_db", "snr_measured_db", "snr_audio_db", "speech_power",
+                                 "noise_power", "noise_alpha", "seed", "align_residual_samples")},
+            "id": eid, "utt_id": row["id"], "split": split, "transcript": row["transcript"],
+            "speaker": row["speaker"], "duration_s": len(clean) / cfg["audio"]["fs"],
+            "rx_path": f"{eid}_rx.flac", "gap_path": f"{eid}_gap.flac", "clean_path": f"{row['id']}_clean.flac",
+            "align_lag": al["lag"], "speech_start": al["speech_start"], "corr_peak": al["corr_peak"],
+            "align_fail": al["fail"], "truncated": al["truncated"], "rx_gain": gain,
+            "uwa_channels_version": version,
+            # channel simulation is shared by the utterance's examples: charge it evenly
+            "elapsed_s": round(t_sim / len(snrs) + time.time() - t1, 3),
+        }
+        out.append((meta, clean, gain * al["rx"], gain * al["gap"]))
+    return out
+
+
+_THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+
+
+def make_pool(cfg, root, workers):
+    """Spawn-context worker pool whose processes start with OMP/MKL/OPENBLAS threads = 1.
+
+    The variables must be in a worker's environment before it imports numpy (BLAS sizes its
+    thread pool at load): fork would inherit the parent's already-initialized 24-thread pools.
+    They are set only while the workers are started; the parent's environment is restored.
+    """
+    import multiprocessing as mp
+
+    saved = {k: os.environ.get(k) for k in _THREAD_VARS}
+    os.environ.update({k: "1" for k in _THREAD_VARS})
+    try:
+        return mp.get_context("spawn").Pool(workers, _init_worker, (cfg, str(root)))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 # --- writer (main process) -------------------------------------------------------------
@@ -128,10 +162,14 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
             for m in csv.DictReader(f):
                 done.add(m["id"])
                 recorded.update((m["rx_path"], m["gap_path"], m["clean_path"]))
-    todo = [(split, r, s) for r, s in jobs if example_id(r["id"], s) not in done]
-    for _, r, s in todo:   # refuse before computing anything
-        eid = example_id(r["id"], s)
-        for name in (f"{eid}_rx.flac", f"{eid}_gap.flac", f"{r['id']}_clean.flac"):
+    todo = []
+    for r, snrs in jobs:
+        missing = [x for x in snrs if example_id(r["id"], x) not in done]
+        if missing:
+            todo.append((split, r, missing))
+    for _, r, snrs in todo:   # refuse before computing anything
+        names = [f"{example_id(r['id'], x)}_{kind}.flac" for x in snrs for kind in ("rx", "gap")]
+        for name in names + [f"{r['id']}_clean.flac"]:
             if (out / name).exists() and name not in recorded:
                 raise FileExistsError(f"{out / name} exists but is not in metadata.csv; "
                                       "not overwriting (inspect or remove it deliberately)")
@@ -144,35 +182,44 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
         if new_file:
             w.writeheader()
         if workers > 1:
-            import multiprocessing as mp
-            pool = mp.get_context("fork").Pool(workers, _init_worker, (cfg, str(root)))
-            results = pool.imap(_make_example, todo)
+            pool = make_pool(cfg, root, workers)
+            results = pool.imap(_make_utterance, todo)
         else:
+            # Same single-threaded BLAS as the workers, so serial output equals parallel output
+            # bit for bit (multithreaded BLAS reductions round differently in the last bit).
+            from threadpoolctl import threadpool_limits
+            limiter = threadpool_limits(limits=1)
             _init_worker(cfg, root)
-            pool, results = None, map(_make_example, todo)
+            pool, results = None, map(_make_utterance, todo)
         try:
-            for i, (meta, clean, rx, gap) in enumerate(results, 1):
-                if meta["clean_path"] not in recorded:
-                    _write_flac(out / meta["clean_path"], clean, cfg)
-                _write_flac(out / meta["rx_path"], rx, cfg)
-                _write_flac(out / meta["gap_path"], gap, cfg)
-                w.writerow(meta)
-                fmeta.flush()
-                recorded.update((meta["rx_path"], meta["gap_path"], meta["clean_path"]))
-                print(f"[{split} {i}/{len(todo)}] {meta['id']} {meta['channel']} snr {meta['snr_requested_db']:.1f} "
-                      f"peak {meta['corr_peak']:.3f} {'FAIL ' if meta['align_fail'] else ''}{meta['elapsed_s']:.1f}s",
-                      flush=True)
+            n = 0
+            for examples in results:
+                for meta, clean, rx, gap in examples:
+                    n += 1
+                    if meta["clean_path"] not in recorded:
+                        _write_flac(out / meta["clean_path"], clean, cfg)
+                    _write_flac(out / meta["rx_path"], rx, cfg)
+                    _write_flac(out / meta["gap_path"], gap, cfg)
+                    w.writerow(meta)
+                    fmeta.flush()
+                    recorded.update((meta["rx_path"], meta["gap_path"], meta["clean_path"]))
+                    print(f"[{split} {n}] {meta['id']} {meta['channel']} snr {meta['snr_requested_db']:.1f} "
+                          f"peak {meta['corr_peak']:.3f} resid {meta['align_residual_samples']} "
+                          f"{'FAIL ' if meta['align_fail'] else ''}{meta['elapsed_s']:.1f}s", flush=True)
         finally:
             if pool is not None:
                 pool.close()
                 pool.join()
-    return len(todo)
+            else:
+                limiter.restore_original_limits()
+    return n
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--split", required=True, choices=SPLITS)
-    ap.add_argument("--limit", type=int, default=None, help="first N examples of the split")
+    ap.add_argument("--limit", type=int, default=None,
+                    help="first N utterances of the split (test: N x len(grid) examples)")
     ap.add_argument("--workers", type=int, default=None)
     ap.add_argument("--config", default=ROOT / "configs/data.yaml")
     ap.add_argument("--out", default=None, help="output root (default: paths.processed)")
