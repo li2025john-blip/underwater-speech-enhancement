@@ -1,4 +1,4 @@
-"""SSB shift up (Step 5) / shift down (Step 7, to follow).
+"""SSB shift up (Step 5) / shift down (Step 7).
 
 Upper-sideband SSB: real(hilbert(x) * exp(+2j*pi*f_shift*t)), t = n/fs from 0, carrier phase 0.
 f_shift = fc - mean(speech band), so speech occupies f_shift + [300, 3400] Hz, centered on fc.
@@ -16,13 +16,13 @@ def compute_f_shift(fc, band_hz):
     return float(fc) - (band_hz[0] + band_hz[1]) / 2
 
 
-def resample_to(x, fs_in, fs_out):
-    """Polyphase resampling fs_in -> fs_out; the ratio must be an exact small rational."""
+def resample_to(x, fs_in, fs_out, axis=-1):
+    """Polyphase resampling fs_in -> fs_out along `axis`; the ratio must be an exact small rational."""
     ratio = fs_out / fs_in
     frac = Fraction(ratio).limit_denominator(_MAX_DENOMINATOR)
     if abs(float(frac) - ratio) > 1e-12 * ratio:
         raise ValueError(f"resampling ratio {fs_out}/{fs_in} is not an exact small rational")
-    return resample_poly(x, frac.numerator, frac.denominator, axis=-1)
+    return resample_poly(x, frac.numerator, frac.denominator, axis=axis)
 
 
 def ssb_up(x, fs, f_shift):
@@ -59,3 +59,33 @@ def shift_up_for_channel(tx, cfg, ch):
         raise ValueError(f"shifted signal leaves the channel band [{ch['band_lo_hz']:.0f}, "
                          f"{ch['band_hi_hz']:.0f}] Hz: {oob:.1f} dB of energy outside")
     return x, f_shift
+
+
+
+
+def ssb_down(r, fs, f_shift, lowpass_hz, order):
+    """Upper-sideband shift down of real passband r (time on axis 0; (N,) or (N, M)).
+
+    r is first band-passed (zero-phase) to f_shift + [0, lowpass_hz]: this is the low-pass,
+    applied one-sided *before* the shift. Low-passing after real() is not enough: content
+    below f_shift (channel noise in the lower part of the valid band) lands at negative
+    frequencies after the shift and real() mirrors it into the speech band.
+    Same f_shift and carrier phase (t = n/fs from 0) as ssb_up, for every hydrophone.
+    """
+    from scipy.signal import butter, sosfiltfilt
+
+    r = np.asarray(r, dtype=float)
+    sos = butter(order, [f_shift, f_shift + lowpass_hz], btype="bandpass", fs=fs, output="sos")
+    rb = sosfiltfilt(sos, r, axis=0)
+    t = np.arange(r.shape[0]) / fs
+    if r.ndim == 2:
+        t = t[:, None]
+    return np.real(hilbert(rb, axis=0) * np.exp(-2j * np.pi * f_shift * t))
+
+
+def shift_down_to_audio(r, cfg, f_shift):
+    """Step 7: received passband r (N, M) at ssb.fs_passband_hz -> (N', M) audio at audio.fs."""
+    s = cfg["ssb"]
+    fs_pb = s["fs_passband_hz"]
+    z = ssb_down(r, fs_pb, f_shift, s["downconvert_lowpass_hz"], s["lowpass_order"])
+    return resample_to(z, fs_pb, cfg["audio"]["fs"], axis=0)

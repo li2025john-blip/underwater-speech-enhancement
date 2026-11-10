@@ -137,8 +137,11 @@ check (10.6); if raw WER is near 100% at −5 dB for every family, propose a shi
 the user rather than changing it silently.
 
 ### Step 7 — Shift down
-Per hydrophone: `real(hilbert(r) · exp(−2jπ f_shift t))` → low-pass ~3.8 kHz → resample to
-16 kHz.
+Per hydrophone: band-pass `r` (zero-phase) to `f_shift + [0, 3800]` Hz → `real(hilbert(r) ·
+exp(−2jπ f_shift t))` → resample 48 → 16 kHz. The ~3.8 kHz low-pass is applied one-sided *before*
+the shift: low-passing after `real()` does not work, because channel noise below `f_shift` lands
+at negative frequencies after the shift and `real()` mirrors it into the speech band (measured
+1.2–3.5 dB SNR loss with the post-shift low-pass).
 
 ### Step 8 — Align
 Cross-correlate hydrophone 1 with the chirp; speech start = peak + chirp + gap; crop all M
