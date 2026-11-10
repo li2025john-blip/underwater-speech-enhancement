@@ -248,7 +248,9 @@ def simulate_example(tx, speech_start, n_speech, cfg, split, utt_id, snr, root):
     import h5py
     from pathlib import Path
 
-    from uwa_channels import noisegen, replay
+    from uwa_channels import noisegen
+
+    from src.replay_chunked import replay_chunked
 
     from src.ssb import shift_up_for_channel
 
@@ -279,7 +281,8 @@ def simulate_example(tx, speech_start, n_speech, cfg, split, utt_id, snr, root):
 
     # Library draws: global seed set from the same seed right before each call.
     np.random.seed(seed)
-    y = replay(x_pb, fs_pb, list(range(len(c["hydrophones"]))), sub, start=start)
+    y = replay_chunked(x_pb, fs_pb, list(range(len(c["hydrophones"]))), sub, start=start,
+                       block=c["replay_block"])
     replay_samples = int(np.ceil(y.shape[0] * fs_delay / fs_pb))
     if start + replay_samples > window[1]:
         raise RuntimeError(f"replay overran its window: start {start} + {replay_samples} > {window[1]}; "

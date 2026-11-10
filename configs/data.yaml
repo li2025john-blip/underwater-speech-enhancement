@@ -13,6 +13,7 @@ paths:
 audio:
   fs: 16000                 # LibriSpeech / Whisper sample rate (Hz)
   subtype: PCM_16           # on-disk FLAC subtype
+  max_peak: 0.99            # rx/gap scaled by one recorded gain (rx_gain) only if they would exceed this
 
 clean_target:
   band_hz: [300, 3400]      # zero-phase Butterworth band-pass edges
@@ -72,6 +73,8 @@ channels:
     pink:   []
   hydrophones: [0, 1, 2, 3] # first M consecutive elements (0-based) of every array
   drift_margin_s: 0.05      # room beyond delay taps for phi_hat delay drift (checked after replay)
+  replay_block: 1024        # src/replay_chunked.py time block (samples at fs_delay): 0.64 GB peak vs
+                            # 5.2 GB for uwa_channels.replay() on a 12 s yellow_1 utterance, 3x faster
   # Example sampling: family uniform, then run uniform within family (seeded), so
   # families with many runs don't dominate.
   sampling: family_then_run
@@ -116,3 +119,6 @@ inventory:
     black: moored
     pink: moored
     brown: mobile
+
+generation:
+  workers: 6                # parallel example workers (~0.8 GB RAM each with chunked replay)
