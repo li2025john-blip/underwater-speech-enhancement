@@ -17,7 +17,7 @@ audio:
 clean_target:
   band_hz: [300, 3400]      # zero-phase Butterworth band-pass edges
   filter_order: 8           # butter order (sosfiltfilt doubles effective order)
-  target_rms_dbfs: -25.0
+  target_rms_dbfs: -30.0     # -25 clipped 5.5% of utts in PCM_16 (max crest factor 29.2 dB); changed 2026-11-09
 
 chirp:
   f0_hz: 300                # linear chirp start

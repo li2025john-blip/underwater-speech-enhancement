@@ -59,7 +59,8 @@ Data locations (never committed):
 ## Fixed definitions (do not change without asking)
 
 - **Clean target** = LibriSpeech audio band-limited to 300–3400 Hz and RMS-normalized
-  (default −25 dBFS). It is NOT the original full-band audio.
+  (−30 dBFS; changed from −25 on 2026-11-09 because −25 clipped 5.5% of utterances in
+  16-bit FLAC, max crest factor 29.2 dB). It is NOT the original full-band audio.
 - **SNR** = mean speech power / mean noise power, measured on the received signal over the
   speech region, averaged across hydrophones, before downconversion.
 - **SSB shift**: `f_shift = fc − (300 + 3400)/2 = fc − 1850 Hz`, so speech occupies
