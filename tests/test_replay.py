@@ -28,25 +28,29 @@ ROOT = Path(__file__).resolve().parents[1]
 # --- example_seed --------------------------------------------------------------
 
 def test_seed_is_deterministic_and_32bit():
-    s = example_seed(230, "test_seen", "1272-128104-0000", 10)
-    assert s == example_seed(230, "test_seen", "1272-128104-0000", 10)
+    s = example_seed(230, "test_seen", "1272-128104-0000")
+    assert s == example_seed(230, "test_seen", "1272-128104-0000")
     assert 0 <= s < 2 ** 32
 
 
 @pytest.mark.parametrize("args", [
-    (231, "test_seen", "1272-128104-0000", 10),
-    (230, "test_unseen", "1272-128104-0000", 10),
-    (230, "test_seen", "1272-128104-0003", 10),
-    (230, "test_seen", "1272-128104-0000", 0),
-    (230, "test_seen", "1272-128104-0000", None),
+    (231, "test_seen", "1272-128104-0000"),
+    (230, "test_unseen", "1272-128104-0000"),
+    (230, "test_seen", "1272-128104-0003"),
 ])
 def test_seed_changes_with_every_field(args):
-    assert example_seed(*args) != example_seed(230, "test_seen", "1272-128104-0000", 10)
+    assert example_seed(*args) != example_seed(230, "test_seen", "1272-128104-0000")
+
+
+def test_seed_takes_no_snr():
+    # User 2026-11-10: test channel choices must not depend on SNR.
+    with pytest.raises(TypeError):
+        example_seed(230, "test_seen", "u", 10)
 
 
 def test_seed_stable_across_processes():
     # Catches: Python's hash(), which is salted per process (PYTHONHASHSEED).
-    code = "from src.channel import example_seed; print(example_seed(230, 'val', 'x-1', None))"
+    code = "from src.channel import example_seed; print(example_seed(230, 'val', 'x-1'))"
     outs = set()
     for hs in ("1", "2"):
         env = {**os.environ, "PYTHONHASHSEED": hs}
@@ -181,33 +185,129 @@ def test_subset_channel_replay_matches_h5py_replay(cfg):
     np.testing.assert_array_equal(y, y_ref)
 
 
-@needs_data
-@pytest.mark.parametrize("split, snr", [("test_unseen", -5), ("test_seen", 20)])
-def test_simulate_example_end_to_end(cfg, tx, split, snr):
-    from src.channel import simulate_example
+@pytest.fixture(scope="module")
+def sim_seen(cfg, tx):
+    from src.channel import simulate_channel
     utt, x, s0, n_speech = tx
-    a = simulate_example(x, s0, n_speech, cfg, split, utt, snr, ROOT)
-    b = simulate_example(x, s0, n_speech, cfg, split, utt, snr, ROOT)
-    m = a["meta"]
-    np.testing.assert_array_equal(a["r"], b["r"])                 # reproducible
-    assert m == b["meta"]
-    assert a["r"].shape == a["y"].shape and a["r"].shape[1] == 4
-    assert m["seed"] == example_seed(cfg["seed"], split, utt, snr)
-    assert m["snr_requested_db"] == snr
-    assert m["snr_measured_db"] == pytest.approx(snr, abs=0.05)
+    return simulate_channel(x, s0, n_speech, cfg, "test_seen", utt, ROOT)
+
+
+@needs_data
+def test_simulate_channel_reproducible_and_in_window(cfg, tx, sim_seen):
+    from src.channel import simulate_channel
+    utt, x, s0, n_speech = tx
+    again = simulate_channel(x, s0, n_speech, cfg, "test_seen", utt, ROOT)
+    np.testing.assert_array_equal(again["y"], sim_seen["y"])
+    np.testing.assert_array_equal(again["w_unit"], sim_seen["w_unit"])
+    m = sim_seen["meta"]
+    assert m == again["meta"]
+    assert m["seed"] == example_seed(cfg["seed"], "test_seen", utt)
+    assert m["snr_random_db"] is None
     assert m["hydrophones"] == "0;1;2;3"
-    fams = cfg["channels"]["train_families"] if split == "test_seen" else cfg["channels"]["held_out_families"]
-    assert m["family"] in fams and m["channel"] in cfg["channels"]["runs"][m["family"]]
-    lo, hi = split_window(split, m["run_samples"], cfg["channels"]["time_split"]["train_val_fraction"])
+    assert m["family"] in cfg["channels"]["train_families"]
+    lo, hi = split_window("test_seen", m["run_samples"], cfg["channels"]["time_split"]["train_val_fraction"])
     assert lo <= m["start"] and m["start"] + m["replay_samples"] <= hi
 
 
 @needs_data
-def test_simulate_example_random_snr_for_train(cfg, tx):
-    from src.channel import simulate_example
+def test_test_split_same_channel_and_noise_across_snrs(cfg, sim_seen):
+    # Only alpha may differ between grid SNRs: r - y is the same noise realization, rescaled.
+    from src.channel import mix_at_snr
+    lo, hi = mix_at_snr(sim_seen, -5, cfg), mix_at_snr(sim_seen, 20, cfg)
+    ratio = lo["meta"]["noise_alpha"] / hi["meta"]["noise_alpha"]
+    assert ratio == pytest.approx(10 ** (25 / 20), rel=1e-9)
+    np.testing.assert_allclose(lo["r"] - sim_seen["y"], ratio * (hi["r"] - sim_seen["y"]),
+                               rtol=0, atol=1e-12 * np.abs(lo["r"]).max())
+    drop = {"snr_requested_db", "snr_measured_db", "noise_alpha", "snr_audio_db"}
+    assert {k: v for k, v in lo["meta"].items() if k not in drop} == \
+           {k: v for k, v in hi["meta"].items() if k not in drop}
+
+
+@needs_data
+@pytest.mark.parametrize("snr", [-5, 0, 10, 20])
+def test_mix_at_snr_measured_and_audio_band(cfg, sim_seen, snr):
+    from src.channel import mix_at_snr
+    m = mix_at_snr(sim_seen, snr, cfg)["meta"]
+    assert m["snr_requested_db"] == snr
+    assert m["snr_measured_db"] == pytest.approx(snr, abs=0.05)
+    # Step 7 measurement: audio-band SNR after shift-down lands +0.3..+1.2 dB above requested.
+    assert 0.0 <= m["snr_audio_db"] - snr <= 1.5
+
+
+@needs_data
+def test_mix_r16_equals_shift_down_of_r(cfg, sim_seen):
+    # mix_at_snr builds r16 = y16 + alpha*w16 (shift-down is linear); must equal shifting r.
+    from src.channel import mix_at_snr
+    from src.ssb import shift_down_to_audio
+    out = mix_at_snr(sim_seen, 0, cfg)
+    ref = shift_down_to_audio(out["r"], cfg, sim_seen["meta"]["f_shift_hz"])
+    np.testing.assert_allclose(out["r16"], ref, rtol=0, atol=1e-10 * np.abs(ref).max())
+
+
+@needs_data
+def test_train_snr_drawn_in_range(cfg, tx):
+    from src.channel import mix_at_snr, simulate_channel
     utt, x, s0, n_speech = tx
-    m = simulate_example(x, s0, n_speech, cfg, "train", utt, None, ROOT)["meta"]
+    sim = simulate_channel(x, s0, n_speech, cfg, "train", utt, ROOT)
     lo, hi = cfg["snr"]["train_val_uniform_db"]
-    assert lo <= m["snr_requested_db"] <= hi
-    assert m["snr_measured_db"] == pytest.approx(m["snr_requested_db"], abs=0.05)
-    assert m["seed"] == example_seed(cfg["seed"], "train", utt, None)
+    snr = sim["meta"]["snr_random_db"]
+    assert lo <= snr <= hi
+    assert mix_at_snr(sim, snr, cfg)["meta"]["snr_measured_db"] == pytest.approx(snr, abs=0.05)
+    assert sim["meta"]["seed"] == example_seed(cfg["seed"], "train", utt)
+
+
+@needs_data
+def test_probe_residual_black_small(cfg):
+    # black at start 575000: probe chirp in the speech slot lands within ~1 ms of crop index 0
+    # (Step 8 probe measurement: black offsets -11..+3 samples).
+    from src.channel import load_channel_subset, load_channel_table, probe_residual
+    ch = load_channel_table(ROOT / cfg["channels"]["noise_table"])["black"]
+    sub = load_channel_subset(DATA, cfg["channels"]["hydrophones"])
+    off = probe_residual(cfg, sub, ch, 575000)
+    assert isinstance(off, int) and abs(off) <= 16
+
+
+def _synthetic_channel(tap_before, tap_after, switch_s, n_time=400, fs_time=100.0, L=200):
+    """Static-gain channel (no phase/delay tracking) whose single tap index jumps at switch_s."""
+    h = np.zeros((n_time, 4, L))
+    t = np.arange(n_time) / fs_time
+    h[t < switch_s, :, tap_before] = 1.0
+    h[t >= switch_s, :, tap_after] = 1.0
+    return {"h_hat": {"real": h, "imag": np.zeros_like(h)},
+            "params": {"fc": np.array([[18000.0]]), "fs_delay": np.array([[25000.0]]),
+                       "fs_time": np.array([[fs_time]])},
+            "version": np.array([[1.0]])}
+
+
+BLACK_ROW = {"fc_hz": 18000.0, "band_lo_hz": 11750.0, "band_hi_hz": 24250.0}
+
+
+def test_probe_residual_zero_for_static_channel(cfg):
+    from src.channel import probe_residual
+    sub = _synthetic_channel(40, 40, 99.0)
+    assert abs(probe_residual(cfg, sub, BLACK_ROW, 0)) <= 1
+
+
+def test_probe_residual_measures_arrival_switch(cfg):
+    # Tap moves 80 samples at fs_delay 25 kHz (3.2 ms = 51.2 samples at 16 kHz) between the
+    # first chirp (0-0.5 s) and the speech slot (0.75 s): residual must be ~ +51.
+    from src.channel import probe_residual
+    sub = _synthetic_channel(40, 120, 0.62)
+    assert probe_residual(cfg, sub, BLACK_ROW, 0) == pytest.approx(51, abs=2)
+
+
+@needs_data
+def test_recorded_residual_is_probe_at_the_example_start(cfg):
+    # 1089-134686-0024 (test_seen) draws purple_3 with residual 26 samples at its own start but
+    # 2 at start + 20000 (measured), so a probe replayed at the wrong start is caught.
+    import csv
+    from src.channel import load_channel_subset, load_channel_table, probe_residual, simulate_channel
+    from src.preprocess import assemble_tx, clean_target, make_chirp
+    row = next(r for r in csv.DictReader(open(ROOT / "manifests" / "test.csv")) if r["id"] == "1089-134686-0024")
+    clean = clean_target(ROOT / row["path"], cfg)
+    tx, s0 = assemble_tx(clean, make_chirp(cfg), cfg)
+    m = simulate_channel(tx, s0, len(clean), cfg, "test_seen", row["id"], ROOT)["meta"]
+    assert m["channel"] == "purple_3"
+    ch = load_channel_table(ROOT / cfg["channels"]["noise_table"])[m["channel"]]
+    sub = load_channel_subset(ROOT / "data" / "channels" / f"{m['channel']}.mat", cfg["channels"]["hydrophones"])
+    assert m["align_residual_samples"] == probe_residual(cfg, sub, ch, m["start"]) == 26

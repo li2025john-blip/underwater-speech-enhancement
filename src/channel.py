@@ -140,17 +140,16 @@ def load_channel_table(path):
 
 # --- Step 6: replay and noise ---------------------------------------------------
 
-def example_seed(base_seed, split, utt_id, snr=None):
-    """Per-example seed: SHA-256 of (base_seed, split, utt_id, snr) -> uint32.
+def example_seed(base_seed, split, utt_id):
+    """Per-example seed: SHA-256 of (base_seed, split, utt_id) -> uint32.
 
-    Independent of list position and of Python's per-process hash salt. snr=None
-    (train/val, where the SNR is itself drawn from this seed) hashes as "random";
-    numeric SNRs hash by value, so 10 and 10.0 give the same seed.
+    No SNR in the key (user, 2026-11-10): on test splits the channel, start, noise file and
+    noise realization are shared by every grid SNR, so only the noise gain differs. Independent
+    of list position and of Python's per-process hash salt.
     """
     import hashlib
 
-    snr_key = "random" if snr is None else f"{float(snr):g}"
-    key = f"{int(base_seed)}|{split}|{utt_id}|{snr_key}".encode()
+    key = f"{int(base_seed)}|{split}|{utt_id}".encode()
     return int.from_bytes(hashlib.sha256(key).digest()[:4], "big")
 
 
@@ -238,12 +237,40 @@ def load_channel_subset(path, hydrophones):
     return ch
 
 
-def simulate_example(tx, speech_start, n_speech, cfg, split, utt_id, snr, root):
-    """Step 6: shift up, replay through a sampled channel, add scaled channel noise.
+def probe_residual(cfg, sub, ch, start):
+    """Residual alignment offset (16 kHz samples, signed) of this channel realization.
+
+    Replays [chirp | gap | chirp | tail] at the same start through the same hydrophone subset,
+    aligns it exactly as Step 8 does, and returns where the second chirp (sitting in the speech
+    slot) lands relative to crop index 0, searched over +-alignment.probe_search_s. Nonzero when
+    the strongest arrival changes between the chirp and the speech (time-varying multipath).
+    """
+    from src.preprocess import align_and_crop, chirp_lag, make_chirp
+    from src.replay_chunked import replay_chunked
+    from src.ssb import shift_down_to_audio, shift_up_for_channel
+
+    a, fs = cfg["alignment"], cfg["audio"]["fs"]
+    chirp = make_chirp(cfg)
+    win = int(round(a["probe_search_s"] * fs))
+    tail = int(round(a["max_lag_s"] * fs)) + win
+    probe = np.concatenate([chirp, np.zeros(int(round(cfg["chirp"]["gap_s"] * fs))), chirp, np.zeros(tail)])
+    x, f_shift = shift_up_for_channel(probe, cfg, ch)
+    n_rx = np.asarray(sub["h_hat"]["real"]).shape[1]
+    y = replay_chunked(x, cfg["ssb"]["fs_passband_hz"], list(range(n_rx)), sub, start=start,
+                       block=cfg["channels"]["replay_block"])
+    r16 = shift_down_to_audio(y, cfg, f_shift)
+    s0 = align_and_crop(r16, chirp, len(chirp), cfg)["speech_start"]
+    lag, _ = chirp_lag(r16[s0 - win:, a["reference_hydrophone"]], chirp, 2 * win)
+    return int(lag - win)
+
+
+def simulate_channel(tx, speech_start, n_speech, cfg, split, utt_id, root):
+    """Step 6, SNR-independent part: shift up, replay through a sampled channel, draw noise.
 
     tx: 16 kHz [chirp | gap | clean]; speech occupies tx[speech_start : speech_start + n_speech].
-    snr: grid value (dB) for test splits; None for train/val (drawn uniformly from config).
-    Returns {"r": received (N, M) passband, "y": noise-free (N, M), "w": scaled noise, "meta": {...}}.
+    Draw order from default_rng(seed): family, run, start, noise file, then (train/val only) SNR.
+    Returns {"y", "w_unit" (passband, unscaled noise), "y16", "w16_unit" (shifted down),
+    "ps", "pn_unit", "ps16", "pn16_unit", "region", "band", "meta"}; mix with mix_at_snr().
     """
     import h5py
     from pathlib import Path
@@ -251,17 +278,13 @@ def simulate_example(tx, speech_start, n_speech, cfg, split, utt_id, snr, root):
     from uwa_channels import noisegen
 
     from src.replay_chunked import replay_chunked
-
-    from src.ssb import shift_up_for_channel
+    from src.ssb import shift_down_to_audio, shift_up_for_channel
 
     root = Path(root)
     c = cfg["channels"]
-    if split.startswith("test") and snr is None:
-        raise ValueError("test splits need an explicit grid SNR")
-    seed = example_seed(cfg["seed"], split, utt_id, snr)
+    seed = example_seed(cfg["seed"], split, utt_id)
     rng = np.random.default_rng(seed)
 
-    # Our choices, in fixed order: family, run, start, SNR, noise file.
     families = c["held_out_families"] if split == "test_unseen" else c["train_families"]
     family, run = choose_family_run(rng, families, c["runs"])
     ch = load_channel_table(root / c["noise_table"])[run]
@@ -276,10 +299,9 @@ def simulate_example(tx, speech_start, n_speech, cfg, split, utt_id, snr, root):
     window = split_window(split, run_samples, c["time_split"]["train_val_fraction"])
     margin = int(np.ceil(c["drift_margin_s"] * fs_delay))
     start = choose_start(rng, window, replay_samples_needed(len(x_pb), fs_pb, fs_delay, n_taps, margin))
-    snr_db = float(snr) if snr is not None else float(rng.uniform(*cfg["snr"]["train_val_uniform_db"]))
     noise_file = str(ch["noise_files"][int(rng.integers(len(ch["noise_files"])))])
+    snr_random = None if split.startswith("test") else float(rng.uniform(*cfg["snr"]["train_val_uniform_db"]))
 
-    # Library draws: global seed set from the same seed right before each call.
     np.random.seed(seed)
     y = replay_chunked(x_pb, fs_pb, list(range(len(c["hydrophones"]))), sub, start=start,
                        block=c["replay_block"])
@@ -289,25 +311,43 @@ def simulate_example(tx, speech_start, n_speech, cfg, split, utt_id, snr, root):
                            "increase channels.drift_margin_s")
     np.random.seed(seed)
     with h5py.File(root / cfg["paths"]["channels"] / f"{noise_file}.mat", "r") as nf:
-        w = noisegen(y.shape, fs_pb, c["hydrophones"], nf)
+        w_unit = noisegen(y.shape, fs_pb, c["hydrophones"], nf)
 
     lo, hi = cfg["clean_target"]["band_hz"]
     band = (f_shift + lo, f_shift + hi)
     order = cfg["snr"]["bandpass_order"]
-    extra = int(np.ceil(n_taps * fs_pb / fs_delay))
-    region = speech_region(speech_start, n_speech, cfg["audio"]["fs"], fs_pb, extra)
-    ps, pn = inband_power(y, fs_pb, band, order, region), inband_power(w, fs_pb, band, order, region)
-    alpha = noise_alpha(ps, pn, snr_db)
-    w = alpha * w
-    r = y + w
-    snr_measured = 10 * np.log10(ps / inband_power(r - y, fs_pb, band, order, region))
+    fs = cfg["audio"]["fs"]
+    region = speech_region(speech_start, n_speech, fs, fs_pb, int(np.ceil(n_taps * fs_pb / fs_delay)))
+    region16 = speech_region(speech_start, n_speech, fs, fs, int(np.ceil(n_taps * fs / fs_delay)))
+    y16, w16 = shift_down_to_audio(y, cfg, f_shift), shift_down_to_audio(w_unit, cfg, f_shift)
 
     meta = {
-        "id": utt_id, "split": split, "seed": seed, "family": family, "channel": run,
-        "noise_file": noise_file, "hydrophones": ";".join(map(str, c["hydrophones"])),
-        "start": start, "start_s": start / fs_delay, "run_samples": run_samples,
-        "replay_samples": replay_samples, "fs_passband_hz": fs_pb, "f_shift_hz": f_shift,
-        "snr_requested_db": snr_db, "snr_measured_db": float(snr_measured),
-        "speech_power": ps, "noise_power": pn, "noise_alpha": alpha,
+        "seed": seed, "family": family, "channel": run, "noise_file": noise_file,
+        "hydrophones": ";".join(map(str, c["hydrophones"])), "start": start, "start_s": start / fs_delay,
+        "run_samples": run_samples, "replay_samples": replay_samples, "fs_passband_hz": fs_pb,
+        "f_shift_hz": f_shift, "snr_random_db": snr_random,
+        "align_residual_samples": probe_residual(cfg, sub, ch, start),
     }
-    return {"r": r, "y": y, "w": w, "meta": meta}
+    return {"y": y, "w_unit": w_unit, "y16": y16, "w16_unit": w16, "region": region, "band": band,
+            "ps": inband_power(y, fs_pb, band, order, region),
+            "pn_unit": inband_power(w_unit, fs_pb, band, order, region),
+            "ps16": inband_power(y16, fs, (lo, hi), order, region16),
+            "pn16_unit": inband_power(w16, fs, (lo, hi), order, region16), "meta": meta}
+
+
+def mix_at_snr(sim, snr_db, cfg):
+    """Scale the simulated noise to the in-band SNR snr_db: r = y + alpha * w_unit.
+
+    Returns {"r" (passband), "r16" (= y16 + alpha*w16_unit; shift-down is linear), "w", "meta"}
+    with meta = sim meta + snr_requested_db, snr_measured_db (re-measured on alpha*w),
+    speech_power, noise_power, noise_alpha, snr_audio_db (300-3400 Hz after shift-down).
+    """
+    fs_pb = cfg["ssb"]["fs_passband_hz"]
+    order = cfg["snr"]["bandpass_order"]
+    alpha = noise_alpha(sim["ps"], sim["pn_unit"], snr_db)
+    w = alpha * sim["w_unit"]
+    measured = 10 * np.log10(sim["ps"] / inband_power(w, fs_pb, sim["band"], order, sim["region"]))
+    meta = {**sim["meta"], "snr_requested_db": float(snr_db), "snr_measured_db": float(measured),
+            "speech_power": sim["ps"], "noise_power": sim["pn_unit"], "noise_alpha": alpha,
+            "snr_audio_db": float(10 * np.log10(sim["ps16"] / (alpha ** 2 * sim["pn16_unit"])))}
+    return {"r": sim["y"] + w, "r16": sim["y16"] + alpha * sim["w16_unit"], "w": w, "meta": meta}

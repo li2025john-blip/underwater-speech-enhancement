@@ -95,6 +95,7 @@ alignment:
   max_lag_s: 0.2            # chirp searched in rx[0 : max_lag + chirp] (replay delay <= ~45 ms + drift)
   reference_hydrophone: 0   # column of rx used for the chirp correlation (first hydrophone used)
   gap_guard_s: 0.06         # skip the chirp's multipath tail (max delay spread in use 45 ms) in the saved gap
+  probe_search_s: 0.05      # +-window for the per-example probe residual offset (metadata)
 
 qa:
   n_loopback: 50

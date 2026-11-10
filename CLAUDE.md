@@ -45,8 +45,10 @@ Data locations (never committed):
 
 - Every parameter lives in `configs/data.yaml`; scripts read it. No magic numbers in code.
 - Fixed random seeds; generation must be reproducible from config + manifests.
-- Per-example seed = stable hash (SHA-256) of `(base_seed, split, utterance_id, snr)` — never
-  list position or Python's `hash()`. All our own choices (family, run, start, SNR, noise file)
+- Per-example seed = stable hash (SHA-256) of `(base_seed, split, utterance_id)` — never
+  list position or Python's `hash()`, and no SNR in the key (2026-11-10): on test splits every
+  grid SNR of an utterance shares the channel, run, start, noise file and noise realization `w`;
+  only `alpha` differs. Our own choices (family, run, start, noise file, then the train/val SNR)
   use `np.random.default_rng(seed)`; NumPy's global seed is set from the same seed immediately
   before `replay()` / `noisegen()` only for the library's internal draws. Record seed and every
   choice in metadata.
