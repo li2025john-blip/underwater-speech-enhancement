@@ -227,3 +227,4 @@ checkpoints/
 *.mat
 data
 .superpowers/
+logs/

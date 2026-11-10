@@ -1,0 +1,179 @@
+"""Block 1 evaluation script: per-example scoring, caching, grouping, bootstrap, results.csv.
+
+A tiny synthetic split and a fake transcriber stand in for the dataset and Whisper.
+"""
+import csv
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import evaluate as ev  # noqa: E402
+
+CFG = yaml.safe_load(open(ROOT / "configs" / "data.yaml"))
+FS = 16000
+REF = {"u1": "THE CAT SAT DOWN", "u2": "A DOG RAN FAR AWAY HOME"}   # 4 and 6 words
+
+
+def make_split(tmp, fams=("purple", "black"), snrs=(0, 10)):
+    """metadata.csv + clean targets for 2 utterances per family at each SNR."""
+    d = tmp / "data" / "test_seen"
+    d.mkdir(parents=True)
+    rows, rng = [], np.random.default_rng(0)
+    for fam in fams:
+        for utt, text in REF.items():
+            u = f"{fam}-{utt}"
+            sf.write(d / f"{u}_clean.flac", 0.1 * rng.standard_normal(FS), FS, subtype="PCM_16")
+            for s in snrs:
+                rows.append({"id": f"{u}_snr{s:+d}", "utt_id": u, "transcript": text, "family": fam,
+                             "snr_requested_db": f"{float(s)}", "clean_path": f"{u}_clean.flac"})
+    with open(d / "metadata.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    return tmp / "data", rows
+
+
+def write_outputs(tmp, method, rows, noise=0.05, n=FS):
+    out = tmp / "outputs" / method / "test_seen"
+    out.mkdir(parents=True, exist_ok=True)
+    for r in rows:
+        clean, _ = sf.read(tmp / "data" / "test_seen" / r["clean_path"])
+        x = clean[:n] + noise * np.random.default_rng(len(r["id"])).standard_normal(len(clean[:n]))
+        sf.write(out / f"{r['id']}.flac", x, FS, subtype="PCM_16")
+    return tmp / "outputs"
+
+
+class FakeASR:
+    """Drops the last word at SNR 0 and is perfect at SNR 10; counts calls."""
+
+    def __init__(self, rows):
+        self.ref = {r["id"]: r["transcript"] for r in rows}
+        self.calls = []
+
+    def __call__(self, items):
+        self.calls += [i for i, _ in items]
+        return [self.ref[i].rsplit(" ", 1)[0] if i.endswith("_snr+0") else self.ref[i] for i, _ in items]
+
+
+@pytest.fixture
+def setup(tmp_path):
+    data, rows = make_split(tmp_path)
+    outputs = write_outputs(tmp_path, "raw", rows)
+    return tmp_path, data, outputs, rows
+
+
+def score(setup, asr=None, force=False, method="raw"):
+    tmp, data, outputs, rows = setup
+    asr = asr or FakeASR(rows)
+    return ev.score_examples(method, "test_seen", CFG, data, outputs, asr, force=force), asr
+
+
+def test_score_examples_counts_errors_per_example(setup):
+    per, _ = score(setup)
+    by = {p["id"]: p for p in per}
+    assert (by["purple-u1_snr+0"]["errors"], by["purple-u1_snr+0"]["words"]) == (1, 4)
+    assert (by["purple-u2_snr+10"]["errors"], by["purple-u2_snr+10"]["words"]) == (0, 6)
+    assert by["black-u1_snr+0"]["family"] == "black" and by["black-u1_snr+0"]["snr_db"] == 0
+    assert all(0 < p["stoi"] <= 1 and np.isfinite(p["si_sdr_pc"]) for p in per)
+
+
+def test_group_results_family_snr_and_all(setup):
+    # Catches: mean of per-utterance WERs (here 0.5*(1/4 + 1/6) = 0.208) instead of corpus WER
+    # (2/10 = 0.2), or missing family=all rows.
+    per, _ = score(setup)
+    rows = ev.group_results("raw", "test_seen", per, CFG)
+    key = {(r["family"], r["snr_db"]): r for r in rows}
+    assert set(key) == {("black", 0), ("black", 10), ("purple", 0), ("purple", 10), ("all", 0), ("all", 10)}
+    assert key[("purple", 0)]["wer"] == pytest.approx(2 / 10)
+    assert (key[("purple", 0)]["n_utts"], key[("purple", 0)]["n_words"]) == (2, 10)
+    assert key[("all", 0)]["wer"] == pytest.approx(4 / 20) and key[("all", 0)]["n_utts"] == 4
+    assert key[("all", 10)]["wer"] == 0.0 and key[("all", 10)]["wer_ci_hi"] == 0.0
+    r = key[("all", 0)]
+    assert r["wer_ci_lo"] <= r["wer"] <= r["wer_ci_hi"]
+    assert list(r) == ev.RESULT_FIELDS
+
+
+def test_transcripts_are_cached_and_force_redoes(setup):
+    tmp, data, outputs, rows = setup
+    _, asr = score(setup)
+    assert len(asr.calls) == len(rows)
+    assert (outputs / "raw" / "test_seen" / "transcripts.csv").exists()
+    _, asr = score(setup)
+    assert asr.calls == []                                   # all from the cache
+    write_outputs(tmp, "raw", rows[:1], noise=0.2)           # one output changed on disk
+    _, asr = score(setup)
+    assert asr.calls == [rows[0]["id"]]
+    _, asr = score(setup, force=True)
+    assert len(asr.calls) == len(rows)
+
+
+def test_missing_output_raises(setup):
+    tmp, data, outputs, rows = setup
+    (outputs / "raw" / "test_seen" / f"{rows[3]['id']}.flac").unlink()
+    with pytest.raises(FileNotFoundError, match="1 of 8"):
+        score(setup)
+
+
+def test_output_length_mismatch_raises(setup):
+    tmp, data, outputs, rows = setup
+    write_outputs(tmp, "raw", rows[:1], n=FS - 160)
+    with pytest.raises(ValueError, match="length"):
+        score(setup)
+
+
+def test_update_results_replaces_only_same_method_and_split(tmp_path):
+    path = tmp_path / "results.csv"
+    row = lambda m, s, f, w: dict(zip(ev.RESULT_FIELDS, [m, s, f, 0, 1, 4, w, w, w, 0.5, 1.0]))
+    ev.update_results(path, [row("raw", "test_seen", "all", 0.1), row("raw", "test_unseen", "all", 0.2),
+                             row("wiener", "test_seen", "all", 0.3)])
+    ev.update_results(path, [row("raw", "test_seen", "all", 0.9)])
+    got = {(r["method"], r["split"]): float(r["wer"]) for r in csv.DictReader(open(path))}
+    assert got == {("raw", "test_seen"): 0.9, ("raw", "test_unseen"): 0.2, ("wiener", "test_seen"): 0.3}
+
+
+def test_compare_is_paired_and_signed_b_minus_a(setup):
+    tmp, data, outputs, rows = setup
+    write_outputs(tmp, "better", rows)
+
+    class Perfect(FakeASR):
+        def __call__(self, items):
+            return [self.ref[i] for i, _ in items]
+
+    per_a, _ = score(setup)
+    per_b, _ = score(setup, asr=Perfect(rows), method="better")
+    cmp = {(r["family"], r["snr_db"]): r for r in ev.compare_methods("raw", per_a, "better", per_b, "test_seen", CFG)}
+    r = cmp[("all", 0)]
+    assert r["wer_a"] == pytest.approx(0.2) and r["wer_b"] == 0.0 and r["wer_diff"] == pytest.approx(-0.2)
+    assert r["diff_ci_lo"] <= -0.2 + 1e-9 <= r["diff_ci_hi"] + 1e-9 and r["diff_ci_hi"] < 0
+    assert cmp[("all", 10)]["diff_ci_lo"] == cmp[("all", 10)]["diff_ci_hi"] == 0.0
+
+
+def test_compare_rejects_different_example_sets(setup):
+    per_a, _ = score(setup)
+    with pytest.raises(ValueError):
+        ev.compare_methods("raw", per_a, "b", per_a[:-1], "test_seen", CFG)
+
+
+def test_plot_wer_vs_snr_writes_figure(tmp_path):
+    path = tmp_path / "results.csv"
+    rows = [dict(zip(ev.RESULT_FIELDS, [m, s, "all", snr, 50, 900, w, w - 0.02, w + 0.02, 0.6, 1.0]))
+            for m in ("raw", "wiener") for s in ("test_seen", "test_unseen")
+            for snr, w in ((0, 0.7), (5, 0.4), (10, 0.2), (20, 0.07))]
+    ev.update_results(path, rows)
+    ev.plot_wer_vs_snr(path, tmp_path / "wer_vs_snr.png")
+    assert (tmp_path / "wer_vs_snr.png").stat().st_size > 10_000
+
+
+def test_groups_are_ordered_by_numeric_snr():
+    # Catches: string-sorted SNR keys ("+020" < "-005" puts -5 dB last).
+    per = [{"id": f"u{s}", "family": "purple", "snr_db": s, "errors": 0, "words": 1, "stoi": 1.0,
+            "si_sdr_pc": 0.0} for s in (20, -5, 0, 10)]
+    rows = ev.group_results("raw", "test_seen", per, CFG)
+    assert [(r["family"], r["snr_db"]) for r in rows] == [("purple", s) for s in (-5, 0, 10, 20)] + \
+        [("all", s) for s in (-5, 0, 10, 20)]

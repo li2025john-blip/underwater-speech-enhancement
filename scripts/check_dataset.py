@@ -114,7 +114,6 @@ FAMILY_COLOR = {"purple": "#6250d6", "yellow": "#eda100", "blue": "#2a78d6", "bl
                 "pink": "#e87ba4"}
 QA = ROOT / "data" / "qa"
 SPLITS_QA = ["test_seen", "test_unseen", "val", "train"]
-_WHISPER = {}
 
 
 def _plt():
@@ -149,22 +148,8 @@ def write_csv(path, rows):
 
 
 def transcribe(audios, cfg):
-    """Whisper with the fixed CLAUDE.md settings; audios are 16 kHz mono float arrays."""
-    import torch
-    import whisper
-
-    wc = cfg["whisper"]
-    if "model" not in _WHISPER:
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
-        _WHISPER.update(model=whisper.load_model(wc["model"], device=dev), fp16=dev == "cuda")
-    out = []
-    for a in audios:
-        r = _WHISPER["model"].transcribe(np.asarray(a, dtype=np.float32), temperature=wc["temperature"],
-                                         language=wc["language"],
-                                         condition_on_previous_text=wc["condition_on_previous_text"],
-                                         fp16=_WHISPER["fp16"])
-        out.append(r["text"])
-    return out
+    from src.asr import transcribe as _t
+    return _t(audios, cfg)
 
 
 def representative_runs(cfg):

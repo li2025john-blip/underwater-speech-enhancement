@@ -105,6 +105,17 @@ qa:
   n_listen_examples: 3
   n_band_check: 50          # val utterances shifted up per channel for the Step 5 band check
 
+evaluation:                 # scripts/evaluate.py (CLAUDE.md Block 1); every method is scored here
+  outputs: results/outputs  # {method}/{split}/{id}.flac, 1 channel, 16 kHz, same length as clean
+  results_csv: results/results.csv
+  figure: results/wer_vs_snr.png
+  si_sdr_pc_segment_s: 0.25 # phase-compensated segmental SI-SDR segment length
+  n_bootstrap: 1000         # utterance resamples, seeded from `seed` + group key
+  ci: 0.95                  # percentile interval
+  stoi_extended: false
+  # fixed plot colour per method (reference categorical palette, slots 1-4 in order)
+  method_colors: {raw: "#2a78d6", wiener: "#eb6834", demucs_zeroshot: "#1baf7a", demucs_finetuned: "#eda100"}
+
 whisper:
   model: small.en
   temperature: 0.0
