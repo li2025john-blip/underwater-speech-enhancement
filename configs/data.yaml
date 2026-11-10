@@ -1,0 +1,84 @@
+# Single source of truth for all dataset parameters (see CLAUDE.md).
+# Scripts must read values from here; no magic numbers in code.
+
+seed: 230
+
+paths:
+  librispeech: data/LibriSpeech
+  channels: data/channels
+  processed: data/processed
+  manifests: manifests
+  results: results
+
+audio:
+  fs: 16000                 # LibriSpeech / Whisper sample rate (Hz)
+  subtype: PCM_16           # on-disk FLAC subtype
+
+clean_target:
+  band_hz: [300, 3400]      # zero-phase Butterworth band-pass edges
+  filter_order: 8           # butter order (sosfiltfilt doubles effective order)
+  target_rms_dbfs: -25.0
+
+chirp:
+  f0_hz: 300                # linear chirp start
+  f1_hz: 3400               # linear chirp end
+  duration_s: 0.5
+  gap_s: 0.25               # silence between chirp and speech (also noise-only segment)
+
+utterances:
+  min_duration_s: 3.0
+  max_duration_s: 12.0
+
+splits:
+  train: {subset: train-clean-100, size: 2000}
+  val:   {subset: dev-clean,       size: 200}
+  test:  {subset: test-clean,      size: 200}
+
+snr:
+  train_val_uniform_db: [-5.0, 30.0]
+  test_grid_db: [-5, 0, 10, 20]
+
+ssb:
+  # f_shift = fc - band_center, band_center = mean(clean_target.band_hz) = 1850 Hz
+  downconvert_lowpass_hz: 3800
+  lowpass_order: 8
+
+channels:
+  M: 4                      # hydrophones per example
+  min_bandwidth_hz: 3600    # usability threshold for Step 1 (speech band 3.1 kHz + margin)
+  default_nsd: 2            # samples/symbol if meta.nsd absent (uwa-channels file spec)
+  # --- filled in after Step 1, by user decision ---
+  train: null               # list of channel file stems, e.g. [yellow_1, ...]
+  held_out: null            # list of channel file stems for test_unseen
+  hydrophones: null         # {channel_stem: [i0, i1, i2, i3]} fixed 0-based indices
+  time_split:
+    train_val_fraction: 0.8 # train/val start times drawn from first 80% of each channel
+                            # seen-test start times from last 20%
+
+alignment:
+  min_corr_peak: 0.5        # normalized chirp correlation below this => alignment failure
+
+qa:
+  n_loopback: 50
+  n_whisper_raw: 50
+  n_listen_examples: 3
+
+whisper:
+  model: small.en
+  temperature: 0.0
+  language: en
+  condition_on_previous_text: false
+
+inventory:
+  zenodo_record: 21287414   # Underwater Acoustic Channel Repository 1.0 (doi:10.5281/zenodo.21287414)
+  block_size: 8192          # HTTP range block size for --remote metadata reads
+  # Mobility per family, from https://uwa-channels.github.io/channels/ (not stored in files)
+  mobility:
+    blue: mobile
+    red: drifting
+    yellow: moored
+    purple: moored
+    green: moored
+    black: moored
+    pink: moored
+    brown: mobile

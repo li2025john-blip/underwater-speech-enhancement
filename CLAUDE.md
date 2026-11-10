@@ -1,0 +1,160 @@
+# CLAUDE.md — Underwater Speech Enhancement (CS230 project)
+
+## Project in one paragraph
+
+We study deep-learning reception of underwater voice. Clean speech (LibriSpeech) is
+single-sideband (SSB) shifted into the band of a measured at-sea acoustic channel, replayed
+through that channel with the `uwa-channels` library (time-varying multipath + Doppler, M
+hydrophones), corrupted with the channel's own noise model, shifted back down, and aligned
+with the clean speech. A neural enhancer (Demucs, later a WaveNet-style CNN) maps the distorted
+audio back to clean speech, and a **frozen** Whisper model transcribes it; the headline metric is
+word error rate (WER). **Current task: build the processed dataset (Steps 0–11 below). No model
+training yet.**
+
+## Environment
+
+- Machine: Windows laptop, WSL2 Ubuntu 22.04 (stored on the D: drive), NVIDIA RTX 5060 Laptop
+  GPU, 8 GB VRAM, CUDA 13.x driver. Blackwell GPU: requires a PyTorch build for CUDA ≥ 12.8.
+- Python venv: `~/cs230env` (activate with `source ~/cs230env/bin/activate`).
+- Key packages: torch, torchaudio, uwa-channels, openai-whisper, jiwer, pystoi, soundfile,
+  scipy, numpy, h5py, matplotlib, pyyaml.
+- Always work under `~/` (Linux filesystem), never `/mnt/c/...`.
+
+## Repository layout
+
+```
+configs/data.yaml               # ALL dataset parameters (single source of truth)
+src/ssb.py                      # SSB shift up / shift down
+src/channel.py                  # channel loading, replay, noise generation + SNR scaling
+src/preprocess.py               # band-limit, normalize, chirp, alignment
+scripts/inventory_channels.py   # Step 1
+scripts/make_manifest.py        # Step 2
+scripts/make_dataset.py         # Steps 3–9
+scripts/check_dataset.py        # Step 10 (QA)
+manifests/                      # small CSVs, committed
+results/                        # small tables and figures, committed
+data -> ~/data                  # symlink, git-ignored
+```
+
+Data locations (never committed):
+- Raw speech: `data/LibriSpeech/{train-clean-100,dev-clean,test-clean}/`
+- Channel and noise files: `data/channels/`
+- Processed output: `data/processed/{split}/`
+
+## Conventions (follow these in all code)
+
+- Every parameter lives in `configs/data.yaml`; scripts read it. No magic numbers in code.
+- Fixed random seeds; generation must be reproducible from config + manifests.
+- Audio on disk: 16-bit FLAC (`soundfile.write(..., subtype="PCM_16")`).
+- Never modify raw LibriSpeech or channel files. Never commit audio, `.mat` files, or checkpoints.
+- Do not guess the `uwa-channels` file format or function signatures. Inspect channel files with
+  `h5py` (print keys) and check the library docs (https://uwa-channels.github.io/docs/) before
+  writing code that depends on them. Documented usage pattern:
+  `y = replay(x, fs, array_index, channel)`, `w = noisegen(y.shape, fs, array_index, noise)`,
+  where `channel`/`noise` are opened with `h5py.File(...)`.
+- A signal passed to `replay()` must lie inside the channel's valid band; assert this.
+- Small, testable functions; write a quick unit check for each (e.g., SSB loopback).
+- Commit after each working step with a descriptive message.
+
+## Fixed definitions (do not change without asking)
+
+- **Clean target** = LibriSpeech audio band-limited to 300–3400 Hz and RMS-normalized
+  (default −25 dBFS). It is NOT the original full-band audio.
+- **SNR** = mean speech power / mean noise power, measured on the received signal over the
+  speech region, averaged across hydrophones, before downconversion.
+- **SSB shift**: `f_shift = fc − (300 + 3400)/2 = fc − 1850 Hz`, so speech occupies
+  `f_shift + [300, 3400]` Hz, centered on the channel carrier `fc`. Use the same `f_shift`
+  and carrier phase for all M hydrophones.
+- **Whisper evaluation settings** (identical for every method): model `small.en`,
+  `temperature=0`, `language="en"`, `condition_on_previous_text=False`; normalize both
+  reference and hypothesis with `whisper.normalizers.EnglishTextNormalizer` before `jiwer.wer`.
+
+## The pipeline: Steps 0–11
+
+### Step 0 — Scaffolding
+Create the layout above and `configs/data.yaml` with: band edges (300, 3400), target RMS,
+chirp (300→3400 Hz linear, 0.5 s) and gap (0.25 s), utterance duration bounds (3–12 s),
+split sizes, SNR range for train/val (uniform −5..30 dB), test SNR grid (−5, 0, 10, 20 dB),
+M (default 4), hydrophone indices per channel, train/held-out channel lists, channel time
+split (train/val: first 80% of each channel's duration; seen-test: last 20%), seed.
+
+### Step 1 — Channel inventory (assumptions A1, A2)
+`scripts/inventory_channels.py`: for every file in `data/channels/`, record carrier `fc`,
+bandwidth `B` (valid band `fc ± B/2`), sample rate, number of hydrophones, duration,
+static/mobile → `results/channels.csv`. Mark channels usable if `B ≥ ~3.6 kHz` and
+hydrophones ≥ M. Print a summary. **Stop and report to the user** which channels qualify;
+the user chooses training vs held-out channels (and M, if fewer than 4 hydrophones qualify).
+
+### Step 2 — Utterance manifests
+`scripts/make_manifest.py`: parse `*.trans.txt`, get durations via `soundfile.info`, keep
+3–12 s, sample with the fixed seed: train 2000 (train-clean-100), val 200 (dev-clean),
+test 200 (test-clean). Write `manifests/{split}.csv` with
+`id, path, transcript, speaker, duration`. Official LibriSpeech splits are speaker-disjoint.
+
+### Step 3 — Clean target
+Load 16 kHz audio → zero-phase band-pass 300–3400 Hz (`scipy.signal.butter` +
+`sosfiltfilt`) → RMS-normalize. This is the saved clean target.
+
+### Step 4 — Chirp and gap
+One fixed chirp (save `chirp.npy`), followed by 0.25 s silence, then speech. The gap doubles as
+a noise-only segment for the Wiener baseline.
+
+### Step 5 — Shift up
+Compute `f_shift`; resample (`resample_poly`) to the channel sample rate (assert it exceeds
+`2·(f_shift + 3400)`); SSB up: `real(hilbert(x) · exp(2jπ f_shift t))`. Assert/plot once that the
+spectrum lies inside the channel band.
+
+### Step 6 — Replay and noise
+Choose channel, fixed hydrophone set, and a start time inside the allowed time window for the
+split (see Step 0); `replay()`; `noisegen()` with the same `array_index`; scale noise:
+`alpha = sqrt(Ps / (Pn · 10^(snr/10)))`, `r = y + alpha·w`. Train/val: random SNR; test: every
+utterance at each grid SNR. Check the docs for how `replay()` selects the start time.
+
+### Step 7 — Shift down
+Per hydrophone: `real(hilbert(r) · exp(−2jπ f_shift t))` → low-pass ~3.8 kHz → resample to
+16 kHz.
+
+### Step 8 — Align
+Cross-correlate hydrophone 1 with the chirp; speech start = peak + chirp + gap; crop all M
+channels identically to the clean-target length. Log the normalized correlation peak; flag
+examples below a threshold as alignment failures.
+
+### Step 9 — Save
+`data/processed/{split}/{id}_rx.flac` (M channels), `{id}_clean.flac` (1 channel),
+`metadata.csv` with: id, transcript, channel, hydrophones, start time, SNR (requested and
+measured), f_shift, alignment lag, correlation peak, failure flag, seed.
+Splits: `train`, `val`, `test_seen` (seen channels, last 20% of time), `test_unseen`
+(held-out channels). Generate test sets first.
+
+### Step 10 — QA (`scripts/check_dataset.py`); write outputs to `results/`
+1. SSB loopback with no channel: WER(original), WER(band-limited), WER(looped back) on 50
+   dev-clean utterances; waveform error. Looped back must ≈ band-limited (A3).
+2. Noise-free replay: save 3 examples for listening.
+3. Measured vs requested SNR (table/plot).
+4. Alignment: histogram of lags and correlation peaks; failure rate.
+5. Figure: spectrograms of clean / received / aligned for one example.
+6. Raw → Whisper WER on 50 examples at each test SNR (A4; expect roughly 10–90%).
+7. Seconds per generated example (A5); report projected time for the full set.
+
+### Step 11 — Commit
+Commit code, config, manifests, `results/channels.csv`, QA figures and tables. No audio.
+
+## Order of work
+
+Step 0 → Step 1 (stop for user decision) → Step 2 → SSB loopback (10.1) → one example through
+Steps 3–8 with plots → QA 10.2–10.7 on ~50 examples → full generation (test sets first, then
+val, then train) → Step 11.
+
+## Ask the user before
+
+- choosing training vs held-out channels or changing M;
+- changing any fixed definition above;
+- deleting or overwriting anything under `data/`;
+- installing system packages or changing the PyTorch version.
+
+## Context
+
+- CS230 milestone due soon; priority is a correct, verified dataset plus baseline WER
+  (raw, Wiener, zero-shot Demucs), not scale. Prefer smaller sizes over unverified data.
+- Milestone must report: channel table, split sizes, preprocessing chain, QA results, and any
+  assumption that failed.
