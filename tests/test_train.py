@@ -130,6 +130,9 @@ def test_train_logs_checkpoints_and_resumes(tiny):
     assert float(log[2]["val_wer"]) == 0.0
     second = torch.load(tmp / "ckpt" / "latest.pt", weights_only=False)
     assert second["epoch"] == 2 and first["epoch"] == 1
+    # best_wer.pt: lowest val WER among trained epochs (epoch 0 is only the reference)
+    assert torch.load(tmp / "ckpt" / "best_wer.pt", weights_only=False)["epoch"] == 2
+    assert [r["val_wer_n"] for r in log] == ["2", "", "2"]   # utterances behind each WER check
     assert any(not torch.equal(first["model"][k], second["model"][k]) for k in first["model"])
 
 
@@ -151,3 +154,48 @@ def test_plot_curves_handles_epoch_0_row(tmp_path):
                                                            "val_wer": 0.38 if e == 2 else ""})
     td.plot_curves(log, tmp_path / "c.png")
     assert (tmp_path / "c.png").stat().st_size > 5000
+
+
+def test_best_wer_restarts_when_the_wer_subset_changes(tiny):
+    # WERs on different val subsets are not comparable: after switching val_wer_n, the first check
+    # on the new subset must become best_wer.pt even if its WER is numerically higher.
+    tmp, cfg = tiny
+    cfg["train"]["val_wer_n"] = 1
+    run(tiny, 2)                                            # WER 0.0 on 1 utterance at epoch 2
+    cfg["train"]["val_wer_n"] = 2
+    bad = lambda items: ["completely wrong words"] * len(items)
+    td.train(cfg, tmp / "data", max_epochs=4, model_fn=tiny_model, asr=bad, device="cpu")
+    best = torch.load(tmp / "ckpt" / "best_wer.pt", weights_only=False)
+    assert best["epoch"] == 4 and best["best_wer_n"] == 2
+    log = list(csv.DictReader(open(tmp / "log.csv")))
+    assert [r["val_wer_n"] for r in log if r["val_wer"] != ""] == ["1", "1", "2"]
+
+
+def test_level_tied_output_has_the_input_rms():
+    # Run 1 diverged: the RMS-normalized loss ignores level, so the output level drifted (+99 dB by
+    # epoch 35) and broke Whisper. LevelTied scales each output to its input's RMS.
+    lt = td.LevelTied(tiny_model())
+    x = 0.03 * torch.randn(3, 1, 8000)
+    y = lt(x)
+    rms = lambda v: v.pow(2).mean(-1).sqrt()
+    torch.testing.assert_close(rms(y), rms(x), rtol=1e-4, atol=1e-7)
+    assert y.shape == x.shape
+
+
+def test_level_tied_keeps_the_loss_value_and_gradients():
+    # The loss is scale-invariant, so tying the level changes nothing it measures.
+    lt = td.LevelTied(tiny_model())
+    x, ref = 0.03 * torch.randn(2, 1, 8000), torch.randn(2, 8000)
+    a = td.mrstft_loss(lt(x)[:, 0], ref, CFG["train"])
+    b = td.mrstft_loss(lt.inner(x)[:, 0], ref, CFG["train"])
+    assert a.item() == pytest.approx(b.item(), rel=1e-4)
+    a.backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in lt.inner.parameters())
+
+
+def test_checkpoints_hold_plain_demucs_weights(tiny):
+    # baselines.py loads checkpoints into a plain dns64; the wrapper must not prefix the keys.
+    tmp, cfg = tiny
+    run(tiny, 1)
+    st = torch.load(tmp / "ckpt" / "latest.pt", weights_only=False)
+    tiny_model().load_state_dict(st["model"])               # strict: raises on "inner." prefixes

@@ -124,7 +124,8 @@ def test_demucs_zeroshot_keeps_length_for_odd_sizes(tmp_path):
 
 
 @needs_dns64
-def test_demucs_finetuned_loads_the_checkpoint(tmp_path):
+@pytest.mark.parametrize("method", ["demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1"])
+def test_demucs_finetuned_loads_the_checkpoint(tmp_path, method):
     # Catches: falling back to the released weights instead of train.checkpoints/best.pt. A dns64
     # whose last decoder layer is zeroed outputs silence; the released model does not.
     import copy
@@ -134,12 +135,36 @@ def test_demucs_finetuned_loads_the_checkpoint(tmp_path):
     model = pretrained.dns64()
     for p in model.decoder[-1].parameters():
         torch.nn.init.zeros_(p)
-    torch.save({"model": model.state_dict(), "epoch": 1}, tmp_path / "best.pt")
     cfg = copy.deepcopy(CFG)
-    cfg["train"]["checkpoints"] = str(tmp_path)
+    ck = tmp_path / "ck" / method / "w.pt"
+    ck.parent.mkdir(parents=True)
+    torch.save({"model": model.state_dict(), "epoch": 1}, ck)
+    cfg["baselines"]["finetuned"] = {method: str(ck)}
     baselines._DEMUCS.clear()
     data, rows = make_split(tmp_path)
-    baselines.run_method("demucs_finetuned", "test_seen", cfg, data, tmp_path / "outputs")
-    y, _ = sf.read(tmp_path / "outputs" / "demucs_finetuned" / "test_seen" / f"{rows[0]['id']}.flac")
+    baselines.run_method(method, "test_seen", cfg, data, tmp_path / "outputs")
+    y, _ = sf.read(tmp_path / "outputs" / method / "test_seen" / f"{rows[0]['id']}.flac")
     assert np.max(np.abs(y)) == 0.0
     baselines._DEMUCS.clear()
+
+
+@needs_dns64
+def test_finetuned_output_is_levelled_to_the_input(tmp_path):
+    # Fine-tuned models are run level-tied: output RMS = input RMS (before the PCM_16 peak guard).
+    import copy
+    import torch
+    from denoiser import pretrained
+    import baselines
+    ck = tmp_path / "w.pt"
+    m = pretrained.dns64()
+    with torch.no_grad():
+        for p in m.decoder[-1].parameters():
+            p.mul_(30.0)                                     # a checkpoint whose output is ~30 dB hot
+    torch.save({"model": m.state_dict(), "epoch": 1}, ck)
+    cfg = copy.deepcopy(CFG)
+    cfg["baselines"]["finetuned"] = {"demucs_ft_run1": str(ck)}
+    baselines._DEMUCS.clear()
+    x = 0.02 * speechlike(FS)
+    y = baselines.enhance("demucs_ft_run1", x, None, cfg)
+    baselines._DEMUCS.clear()
+    assert np.sqrt(np.mean(y ** 2)) == pytest.approx(np.sqrt(np.mean(x ** 2)), rel=1e-3)

@@ -4,7 +4,8 @@ Loss: multi-resolution STFT magnitude only (spectral convergence + L1 log magnit
 hops 128/256/512, Hann), no waveform term (carrier phase drift; CLAUDE.md Training notes). Estimate and
 target are RMS-normalized per crop first (train.loss_rms_normalize), because the received level differs
 from the clean level by the channel gain, the SNR and rx_gain; every metric is scale-invariant.
-Adam, mixed precision. Each epoch: train/val loss -> train.log, latest.pt and best.pt (lowest val loss);
+Adam, mixed precision. Each epoch: train/val loss -> train.log, latest.pt, best.pt (lowest val loss) and
+best_wer.pt (lowest val WER; restarts when the WER subset size changes);
 every val_wer_every epochs, WER on a fixed val subset. Resumes from latest.pt. Test sets are never read.
 
   python scripts/train_demucs.py --stop-at 21:30
@@ -26,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.metrics import corpus_wer  # noqa: E402
 
-LOG_FIELDS = ["epoch", "train_loss", "val_loss", "val_wer", "lr", "batch_size", "n_train", "seconds"]
+LOG_FIELDS = ["epoch", "train_loss", "val_loss", "val_wer", "val_wer_n", "lr", "batch_size", "n_train", "seconds"]
 
 
 # --- loss and crops --------------------------------------------------------------------------
@@ -103,6 +104,25 @@ def wer_subset(cfg, val_items):
 
 # --- model -----------------------------------------------------------------------------------
 
+class LevelTied(torch.nn.Module):
+    """Wraps a model so each output is scaled to its input's RMS: y * rms(x) / rms(y).
+
+    The RMS-normalized loss ignores output level, so without this the level drifts without bound
+    under Adam (run 1: +29 dB by epoch 10, +99 dB by epoch 35, breaking Whisper's log-mel input).
+    The loss value is unchanged (it is scale-invariant); only the free level direction is removed.
+    """
+
+    def __init__(self, inner, eps=1e-8):
+        super().__init__()
+        self.inner, self.eps = inner, eps
+
+    def forward(self, x):
+        y = self.inner(x)
+        rx = x.float().pow(2).mean(-1, keepdim=True).sqrt()
+        ry = y.float().pow(2).mean(-1, keepdim=True).sqrt()
+        return y * (rx / (ry + self.eps)).to(y.dtype)
+
+
 def pretrained_model(cfg):
     from denoiser import pretrained
     return getattr(pretrained, cfg["baselines"]["demucs_model"])()
@@ -133,7 +153,8 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
     tc, fs = cfg["train"], cfg["audio"]["fs"]
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     max_epochs = max_epochs or tc["max_epochs"]
-    model = (model_fn or (lambda: pretrained_model(cfg)))().to(device)
+    base = (model_fn or (lambda: pretrained_model(cfg)))().to(device)
+    model = LevelTied(base)                          # checkpoints store base (plain demucs) weights
     for p in model.parameters():
         p.requires_grad_(True)
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -145,12 +166,13 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         ck = ROOT / ck
     ck.mkdir(parents=True, exist_ok=True)
     log = Path(tc["log"]) if Path(tc["log"]).is_absolute() else ROOT / tc["log"]
-    start, best = 1, float("inf")
+    start, best, best_wer, best_wer_n = 1, float("inf"), float("inf"), None
     if (ck / "latest.pt").exists():
         state = torch.load(ck / "latest.pt", map_location=device, weights_only=False)
-        model.load_state_dict(state["model"])
+        base.load_state_dict(state["model"])
         opt.load_state_dict(state["opt"])
         start, best = state["epoch"] + 1, state["best_val"]
+        best_wer, best_wer_n = state.get("best_wer", float("inf")), state.get("best_wer_n")
         print(f"resumed from {ck / 'latest.pt'} at epoch {start} (best val {best:.4f})", flush=True)
     elif log.exists():
         log.unlink()                                  # fresh run: old log belongs to a deleted run
@@ -159,6 +181,10 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
     val_items = load_split(cfg, data_root, "val")
     vb = val_batches(cfg, data_root, val_items)
     wsub = wer_subset(cfg, val_items)
+    if best_wer_n != len(wsub):                   # WERs on different subsets are not comparable
+        if best_wer_n is not None:
+            print(f"val WER subset changed {best_wer_n} -> {len(wsub)}: best_wer.pt restarts", flush=True)
+        best_wer, best_wer_n = float("inf"), len(wsub)
     n = int(round(tc["crop_s"] * fs))
     print(f"train {len(train_items)} utterances, val {len(val_items)} (WER subset {len(wsub)}), "
           f"crop {tc['crop_s']} s, batch {tc['batch_size']}, device {device}", flush=True)
@@ -184,6 +210,7 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
 
     def log_row(epoch, train_loss, val_loss, val_wer, t0):
         row = {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, "val_wer": val_wer,
+               "val_wer_n": len(wsub) if val_wer != "" else "",
                "lr": tc["lr"], "batch_size": tc["batch_size"], "n_train": len(train_items),
                "seconds": round(time.time() - t0, 1)}
         new = not log.exists()
@@ -224,14 +251,20 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         log_row(epoch, round(float(np.mean(losses)), 6), val_loss, val_wer, t0)
         improved = val_loss < best
         best = min(best, val_loss)
-        state = {"model": model.state_dict(), "opt": opt.state_dict(), "epoch": epoch, "best_val": best,
-                 "n_params": n_params}
+        improved_wer = val_wer != "" and val_wer < best_wer
+        if improved_wer:
+            best_wer = val_wer
+        state = {"model": base.state_dict(), "opt": opt.state_dict(), "epoch": epoch, "best_val": best,
+                 "best_wer": best_wer, "best_wer_n": best_wer_n, "n_params": n_params}
         _save(state, ck / "latest.pt")
         if improved:
             _save(state, ck / "best.pt")
+        if improved_wer:
+            _save(state, ck / "best_wer.pt")
         print(f"epoch {epoch}: train {np.mean(losses):.4f}  val {val_loss:.4f}"
-              f"{'  val WER ' + f'{100 * val_wer:.1f}%' if val_wer != '' else ''}"
-              f"{'  *best*' if improved else ''}  ({time.time() - t0:.1f} s)", flush=True)
+              f"{'  val WER ' + f'{100 * val_wer:.1f}% (n={len(wsub)})' if val_wer != '' else ''}"
+              f"{'  *best loss*' if improved else ''}{'  *best WER*' if improved_wer else ''}"
+              f"  ({time.time() - t0:.1f} s)", flush=True)
     return ck / "best.pt"
 
 

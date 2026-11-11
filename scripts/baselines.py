@@ -4,7 +4,9 @@ same length as the example), then score with scripts/evaluate.py.
   raw              hydrophone `baselines.hydrophone` of each _rx.flac, unchanged
   wiener           STFT Wiener filter, noise PSD from the example's _gap.flac (same hydrophone)
   demucs_zeroshot  released dns64 (facebookresearch/denoiser), no training
-  demucs_finetuned dns64 architecture with the weights in {train.checkpoints}/best.pt (Block 3)
+  demucs_ft_wer    fine-tuned dns64, run 2 best_wer.pt (lowest val WER)      } checkpoint paths in
+  demucs_ft_loss   fine-tuned dns64, run 2 best.pt (lowest val loss)         } baselines.finetuned;
+  demucs_ft_run1   fine-tuned dns64, run 1 (lr 1e-4, diverged) epoch-10 best.pt } all run level-tied
 
 Resumable: existing outputs are kept unless --force.
 
@@ -22,9 +24,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
 from src.enhance import peak_guard, wiener_filter  # noqa: E402
 
-METHODS = ["raw", "wiener", "demucs_zeroshot", "demucs_finetuned"]
+METHODS = ["raw", "wiener", "demucs_zeroshot", "demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1"]
+FINETUNED = ("demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1")
 _DEMUCS = {}
 
 
@@ -35,15 +39,17 @@ def _demucs(cfg, method):
     if _DEMUCS.get("method") != method:
         dev = "cuda" if torch.cuda.is_available() else "cpu"
         model = getattr(pretrained, cfg["baselines"]["demucs_model"])()
-        if method == "demucs_finetuned":
-            ck = Path(cfg["train"]["checkpoints"])
-            ck = (ck if ck.is_absolute() else ROOT / ck) / "best.pt"
+        if method in FINETUNED:
+            from train_demucs import LevelTied
+            ck = Path(cfg["baselines"]["finetuned"][method])
+            ck = ck if ck.is_absolute() else ROOT / ck
             state = torch.load(ck, map_location="cpu", weights_only=False)
             model.load_state_dict(state["model"])
-            print(f"loaded {ck} (epoch {state.get('epoch')})", flush=True)
+            model = LevelTied(model)                 # output at the input's RMS, as in training
+            print(f"loaded {ck} (epoch {state.get('epoch')}), level-tied", flush=True)
         model = model.to(dev).eval()
-        if model.sample_rate != cfg["audio"]["fs"]:
-            raise ValueError(f"demucs expects {model.sample_rate} Hz, data is {cfg['audio']['fs']} Hz")
+        if getattr(model, "inner", model).sample_rate != cfg["audio"]["fs"]:
+            raise ValueError(f"demucs expects a different rate than {cfg['audio']['fs']} Hz")
         _DEMUCS.clear()
         _DEMUCS.update(model=model, dev=dev, method=method)
     return _DEMUCS
@@ -54,7 +60,7 @@ def enhance(method, x, gap, cfg):
         return x
     if method == "wiener":
         return wiener_filter(x, gap, cfg["baselines"]["wiener"], cfg["audio"]["fs"])
-    if method in ("demucs_zeroshot", "demucs_finetuned"):
+    if method == "demucs_zeroshot" or method in FINETUNED:
         import torch
 
         d = _demucs(cfg, method)

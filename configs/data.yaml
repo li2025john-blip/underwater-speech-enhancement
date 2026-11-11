@@ -114,7 +114,9 @@ evaluation:                 # scripts/evaluate.py (CLAUDE.md Block 1); every met
   ci: 0.95                  # percentile interval
   stoi_extended: false
   # fixed plot colour per method (reference categorical palette, slots 1-4 in order)
-  method_colors: {raw: "#2a78d6", wiener: "#eb6834", demucs_zeroshot: "#1baf7a", demucs_finetuned: "#eda100"}
+  method_colors: {raw: "#2a78d6", wiener: "#eb6834", demucs_zeroshot: "#1baf7a",
+                  demucs_ft_wer: "#eda100", demucs_ft_loss: "#e87ba4",
+                  demucs_ft_run1: "#6250d6"}
 
 baselines:                  # scripts/baselines.py (CLAUDE.md Block 2); outputs under evaluation.outputs
   hydrophone: 0             # single-channel input for every baseline
@@ -124,15 +126,20 @@ baselines:                  # scripts/baselines.py (CLAUDE.md Block 2); outputs 
     gain_floor: 0.1         # minimum amplitude gain (-20 dB)
     dd_alpha: 0.98          # decision-directed smoothing
   demucs_model: dns64       # facebookresearch/denoiser pretrained, 16 kHz
+  finetuned:                # fine-tuned checkpoints (plain dns64 weights), run level-tied at inference
+    demucs_ft_wer: checkpoints/demucs_finetuned/best_wer.pt    # run 2, lowest val WER
+    demucs_ft_loss: checkpoints/demucs_finetuned/best.pt       # run 2, lowest val loss
+    demucs_ft_run1: checkpoints/demucs_ft_run1/best.pt         # run 1 (lr 1e-4, diverged), epoch 10
 
 train:                      # scripts/train_demucs.py (CLAUDE.md Block 3): full fine-tuning of dns64
-  method: demucs_finetuned
+  # methods: demucs_ft_wer (best_wer.pt, lowest val WER), demucs_ft_loss (best.pt, lowest val loss)
   hydrophone: 0
   crop_s: 4.0               # random crops, same offset in rx and clean; shorter utterances zero-padded
   batch_size: 16            # spec: start at 8. Measured: 8 -> 1.8 GiB, 16 -> 3.1 GiB at 68 crops/s, 24 and 32 no faster
                             # (66-71 crops/s, 4.4 and 5.6 GiB). 16 = most updates per epoch at full speed, with
                             # headroom for the in-process Whisper used for val WER.
-  lr: 1.0e-4                # Adam
+  lr: 1.0e-5                # Adam. Spec 1e-4; run 1 at 1e-4 diverged after epoch 10 (user-approved change
+                            # 2026-11-10, with the level-tied output: LevelTied in train_demucs.py)
   amp_dtype: bfloat16       # torch.autocast on CUDA; the loss is computed in float32
   max_epochs: 200           # upper bound; the --stop-at wall-clock time is the real budget
   stft_fft: [512, 1024, 2048]   # multi-resolution STFT magnitude loss (Hann windows of the same size)
@@ -140,7 +147,8 @@ train:                      # scripts/train_demucs.py (CLAUDE.md Block 3): full 
   loss_rms_normalize: true  # estimate and target scaled to unit RMS per crop (channel gain/rx_gain vary)
   val_seed: 230             # fixed validation crops
   val_wer_every: 2          # epochs
-  val_wer_n: 50             # fixed val subset (full utterances) for WER
+  val_wer_n: 200            # full val set for WER (was the fixed 50 until epoch 10 on 2026-11-10; a full
+                            # check takes ~75 s, under the 4 min limit). train_log.csv records n per check.
   checkpoints: checkpoints/demucs_finetuned
   log: results/train_log.csv
   curves: results/train_curves.png
