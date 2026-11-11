@@ -268,7 +268,15 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
     return ck / "best.pt"
 
 
-def plot_curves(log_path, fig_path):
+def wer_title(rows):
+    """Panel title naming the val subset size actually logged (val_wer_n)."""
+    ns = sorted({r["val_wer_n"] for r in rows if r.get("val_wer", "") != "" and r.get("val_wer_n", "")}, key=int)
+    n = "/".join(ns) if ns else "?"
+    return f"val WER (%), {n} val utterances (epoch 0 = zero-shot)"
+
+
+def plot_curves(log_path, fig_path, references=None):
+    """references: optional {label: WER fraction} drawn as dashed neutral lines on the WER panel."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -285,7 +293,11 @@ def plot_curves(log_path, fig_path):
     w = [(int(r["epoch"]), 100 * float(r["val_wer"])) for r in rows if r["val_wer"] != ""]
     if w:
         b.plot(*zip(*w), color="#eb6834", lw=2, marker="o", ms=5, mec="white", mew=1.5)
-    b.set_title("val WER (%), fixed 50-utterance subset (epoch 0 = zero-shot)", fontsize=9.5, loc="left")
+    for label, v in (references or {}).items():
+        b.axhline(100 * v, color="#52514e", lw=1.2, ls="--")
+        b.annotate(label, (1, 100 * v), xycoords=("axes fraction", "data"), xytext=(0, 3),
+                   textcoords="offset points", ha="right", va="bottom", fontsize=8, color="#52514e")
+    b.set_title(wer_title(rows), fontsize=9.5, loc="left")
     for ax in (a, b):
         ax.set_xlabel("epoch", fontsize=8.5, color="#52514e")
         ax.tick_params(labelsize=8, colors="#52514e")
@@ -294,6 +306,14 @@ def plot_curves(log_path, fig_path):
             ax.spines[side].set_visible(False)
     fig.savefig(fig_path, dpi=200)
     plt.close(fig)
+
+
+def val_references(path=ROOT / "results" / "val_reference.csv"):
+    """Raw (no enhancement) val WER for the curves figure, if results/val_reference.csv exists."""
+    if not Path(path).exists():
+        return {}
+    rows = {r["condition"]: float(r["wer"]) for r in csv.DictReader(open(path))}
+    return {f"raw, no enhancement ({100 * v:.1f}%)": v for k, v in rows.items() if k.startswith("raw")}
 
 
 def main():
@@ -312,7 +332,7 @@ def main():
         hh, mm = map(int, a.stop_at.split(":"))
         stop = dt.datetime.now().replace(hour=hh, minute=mm, second=0, microsecond=0)
     train(cfg, Path(a.data or ROOT / cfg["paths"]["processed"]), a.max_epochs, stop)
-    plot_curves(ROOT / cfg["train"]["log"], ROOT / cfg["train"]["curves"])
+    plot_curves(ROOT / cfg["train"]["log"], ROOT / cfg["train"]["curves"], val_references())
 
 
 if __name__ == "__main__":

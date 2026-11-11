@@ -282,7 +282,7 @@ def plot_wer_vs_snr(results_path, fig_path, method_colors=None):
     axes[0].set_ylabel("WER (%), Whisper small.en", fontsize=8.5, color=INK2)
     handles, labels = axes[0].get_legend_handles_labels()
     if handles:
-        fig.legend(handles, labels, loc="outside lower center", ncol=len(labels), fontsize=8, frameon=False)
+        fig.legend(handles, labels, loc="outside lower center", ncol=min(len(labels), 5), fontsize=8, frameon=False)
     fig.suptitle("Word error rate vs SNR, families combined (bands: 95% bootstrap CI)", fontsize=10,
                  color=INK, x=0.01, ha="left")
     fig.savefig(fig_path, dpi=200)

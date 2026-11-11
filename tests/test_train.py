@@ -199,3 +199,22 @@ def test_checkpoints_hold_plain_demucs_weights(tiny):
     run(tiny, 1)
     st = torch.load(tmp / "ckpt" / "latest.pt", weights_only=False)
     tiny_model().load_state_dict(st["model"])               # strict: raises on "inner." prefixes
+
+
+def test_wer_title_states_the_logged_subset_size():
+    # Catches: a hard-coded "50-utterance" title when val_wer_n was 200.
+    rows = [{"val_wer": "", "val_wer_n": ""}, {"val_wer": "0.4", "val_wer_n": "200"}]
+    assert "200 val utterances" in td.wer_title(rows)
+    assert "50" not in td.wer_title(rows)
+
+
+def test_plot_curves_draws_reference_lines(tmp_path):
+    log = tmp_path / "log.csv"
+    with open(log, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=td.LOG_FIELDS)
+        w.writeheader()
+        for e in (0, 1, 2):
+            w.writerow(dict.fromkeys(td.LOG_FIELDS, "") | {"epoch": e, "train_loss": "" if e == 0 else 6.5,
+                                                           "val_loss": 6.6, "val_wer": 0.4, "val_wer_n": 200})
+    td.plot_curves(log, tmp_path / "c.png", references={"raw (no enhancement)": 0.36})
+    assert (tmp_path / "c.png").stat().st_size > 5000
