@@ -254,10 +254,15 @@ def plot_wer_vs_snr(results_path, fig_path, method_colors=None):
                             color=colors[m], alpha=0.08 if ref else 0.15, lw=0)
             ax.plot(x, y, color=colors[m], lw=1.5 if ref else 2, ls=styles[m], marker=None if ref else "o",
                     ms=5, mec="white", mew=1.5, label=m.replace("_", " ") if ref else m, zorder=1 if ref else 2)
-            ends.append([y[-1], m.replace("_", " ") if m in REFERENCES else m, x[-1]])
+            if ref:      # flat, nearly coincident lines near the axis: label only the upper one directly
+                if m == "channel_only":   # (clean target is identified by the legend)
+                    ax.annotate("channel only (clean target just below)", (x[0], y[0]), xytext=(2, 4),
+                                textcoords="offset points", fontsize=7, color=INK2, va="bottom")
+            else:
+                ends.append([y[-1], m, x[-1]])
         # direct labels at the line ends, nudged apart where the lines converge (high SNR)
         ends.sort()
-        gap = 0.06 * ymax
+        gap = 0.045 * ymax
         for k in range(1, len(ends)):
             ends[k][0] = max(ends[k][0], ends[k - 1][0] + gap)
         for ly, m, lx in ends:
@@ -277,7 +282,7 @@ def plot_wer_vs_snr(results_path, fig_path, method_colors=None):
     axes[0].set_ylabel("WER (%), Whisper small.en", fontsize=8.5, color=INK2)
     handles, labels = axes[0].get_legend_handles_labels()
     if handles:
-        fig.legend(handles, labels, loc="outside upper right", ncol=len(labels), fontsize=8, frameon=False)
+        fig.legend(handles, labels, loc="outside lower center", ncol=len(labels), fontsize=8, frameon=False)
     fig.suptitle("Word error rate vs SNR, families combined (bands: 95% bootstrap CI)", fontsize=10,
                  color=INK, x=0.01, ha="left")
     fig.savefig(fig_path, dpi=200)
