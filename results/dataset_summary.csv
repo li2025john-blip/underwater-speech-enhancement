@@ -1,8 +1,8 @@
 split,family,n_utts,n_examples,hours,utt_hours,n_flagged,n_truncated
-train,blue,31,31,0.06,0.06,0,0
-train,purple,28,28,0.064,0.064,0,0
-train,yellow,35,35,0.078,0.078,0,0
-train,all,94,94,0.203,0.203,0,0
+train,blue,689,689,1.539,1.539,0,0
+train,purple,647,647,1.464,1.464,1,0
+train,yellow,664,664,1.496,1.496,0,0
+train,all,2000,2000,4.5,4.5,1,0
 val,blue,69,69,0.117,0.117,0,0
 val,purple,59,59,0.107,0.107,0,0
 val,yellow,72,72,0.129,0.129,0,0
@@ -13,4 +13,4 @@ test_seen,yellow,59,236,0.412,0.103,0,0
 test_seen,all,200,800,1.421,0.355,0,0
 test_unseen,black,200,800,1.421,0.355,0,0
 test_unseen,all,200,800,1.421,0.355,0,0
-total,all,494,1894,3.398,0.912,0,0
+total,all,2400,3800,7.695,5.209,1,0
