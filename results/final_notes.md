@@ -90,14 +90,28 @@ results freeze 2026-12-04 11:45 PT.
   so the gain over raw is not significant at 95%. The largest effect is test_unseen at 0 dB
   (−11.4 points). Its interval is wide because a few raw utterances have very large insertion
   (hallucination) errors.
-- **Against the STFT-only fine-tune:** `demucs_asr` is lower at every point, by 0.6 to 18 points.
-  The paired comparison `compare_demucs_ft_wer_vs_demucs_asr.csv` is **not produced yet** (see
-  below).
+- **Against the STFT-only fine-tune (paired, `compare_demucs_ft_wer_vs_demucs_asr.csv`):**
+  `demucs_asr` − `demucs_ft_wer`, WER points [95% CI]:
+
+  | SNR | test_seen | test_unseen |
+  |---|---|---|
+  | 0 | −18.3 [−24.7, −12.8] | −16.4 [−21.7, −9.3] |
+  | 5 | −15.1 [−17.8, −12.3] | −13.6 [−16.3, −10.9] |
+  | 10 | −7.1 [−9.2, −5.2] | −5.3 [−7.4, −3.2] |
+  | 20 | −1.3 [−2.1, −0.5] | −0.6 [−1.5, +0.2] |
+
+  Significant at 7 of 8 points (all but test_unseen 20 dB). The `demucs_ft_wer` audio was rsynced
+  from the laptop; all 1600 files' SHA-1 match the cached transcripts and signal metrics, so no
+  rescoring was needed.
 - **Signal metrics:** STOI is higher than raw at every point (for example, test_seen 0 dB: 0.672
   vs 0.536). si_sdr_pc is about −2.4 dB on test_seen and −1.7 dB on test_unseen, roughly flat
   across SNR.
 
 ### Deviations, caveats, surprises
+- **Summary of the two main caveats:** (1) P1a stopped at the time budget (112 epochs, 3 h 14 min
+  of training) **before converging**; val loss and val WER were still improving. (2) The
+  trimmed-feature check measured median relative gap **0.33** and cosine **0.94** against the
+  standard 30 s pass, outside the stated tolerance (details below).
 - **Feature-gap tolerance is not met.** Stated tolerance: median relative L2 ≤ 0.10 and
   cosine ≥ 0.99 between the trimmed 4 s pass and the standard 30 s pass on the same 200 tokens.
   - Measured on 22 val crops (`asr_feature_gap.csv`): median relative L2 0.33 (max 0.37),
@@ -120,9 +134,6 @@ results freeze 2026-12-04 11:45 PT.
   - resume doesn't check the saved config;
   - resuming a pre-P1a log appends rows under the old header;
   - there's no `best_wer.pt` if a run stops before epoch 2.
-- **Missing paired comparison vs. `demucs_ft_wer`.** `evaluate.py --compare` needs the method's
-  audio files. AWS has only `demucs_ft_wer`'s cached transcripts, not its audio or its checkpoint.
-  These live on the laptop.
 - **GPU time:** about 4.2 h of the 5 h budget (measurements, two pilots, full run, scoring).
 - **P0+ result (2026-12-03 02:11):** 5138 new training examples (11.55 h), all verified
   (original 2000 still byte-identical; every new example has rx/gap/clean/chirp) and rsynced to
