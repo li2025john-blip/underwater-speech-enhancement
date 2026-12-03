@@ -84,11 +84,46 @@ def scaler_step(scaler, opt, loss):
     return scaler.is_enabled() and scaler.get_scale() < before
 
 
+def scaler_step_accum(scaler, opt, loss_of, n, micro):
+    """One optimizer step over a batch of n examples in micro-batches of <= micro (P3a, 8 GB GPU).
+
+    loss_of(slice) -> (loss, L_ASR or None, L_STFT), each a mean over that slice. Each micro loss is
+    weighted by its share of the batch, so the accumulated gradient is the full batch's (the losses
+    are per-example means; Demucs has no batch-dependent layers). Returns (skipped, weighted means)."""
+    opt.zero_grad(set_to_none=True)
+    tot = [0.0, None, 0.0]
+    for i in range(0, n, micro):
+        sl = slice(i, min(i + micro, n))
+        w = (sl.stop - sl.start) / n
+        loss, a, st = loss_of(sl)
+        scaler.scale(loss * w).backward()
+        tot[0] = tot[0] + loss.detach() * w
+        tot[1] = None if a is None else (0.0 if tot[1] is None else tot[1]) + a.detach() * w
+        tot[2] = tot[2] + st.detach() * w
+    before = scaler.get_scale()
+    scaler.step(opt)
+    scaler.update()
+    return scaler.is_enabled() and scaler.get_scale() < before, tuple(tot)
+
+
+def widen_first_conv(model, m):
+    """P3a: Demucs with m input channels. The first conv's weights are copied to every channel and
+    divided by m, so the widened conv sees the channel mean (identical channels -> the mono model)."""
+    conv = model.encoder[0][0]
+    new = torch.nn.Conv1d(m, conv.out_channels, conv.kernel_size, conv.stride).to(conv.weight.device)
+    with torch.no_grad():
+        new.weight.copy_(conv.weight.repeat(1, m, 1) / m)
+        new.bias.copy_(conv.bias)
+    model.encoder[0][0] = new
+    model.chin = m
+    return model
+
+
 def crop_pair(rx, clean, n, rng):
     """Same random offset in rx and clean; zero-pad both to n if shorter."""
     if len(rx) < n:
         pad = n - len(rx)
-        return np.pad(rx, (0, pad)), np.pad(clean, (0, pad))
+        return np.pad(rx, [(0, pad)] + [(0, 0)] * (rx.ndim - 1)), np.pad(clean, (0, pad))
     s = int(rng.integers(0, len(rx) - n + 1))
     return rx[s:s + n], clean[s:s + n]
 
@@ -96,11 +131,17 @@ def crop_pair(rx, clean, n, rng):
 # --- data ------------------------------------------------------------------------------------
 
 def load_split(cfg, data_root, split):
-    """[(id, transcript, rx hydrophone int16, clean int16)] sorted by id, held in RAM."""
-    h = cfg["train"]["hydrophone"]
+    """[(id, transcript, rx hydrophone int16, clean int16)] sorted by id, held in RAM.
+
+    P3a: train.hydrophones (list) gives rx as (T, M) instead of train.hydrophone's (T,);
+    train.exclude_flagged drops align_fail examples."""
+    tc = cfg["train"]
+    h = tc["hydrophones"] if tc.get("hydrophones") else tc["hydrophone"]
     d = Path(data_root) / split
     with open(d / "metadata.csv", newline="") as f:
         meta = sorted(csv.DictReader(f), key=lambda m: m["id"])
+    if tc.get("exclude_flagged"):
+        meta = [m for m in meta if m["align_fail"] != "True"]
     out = []
     for m in meta:
         rx = sf.read(d / m["rx_path"], dtype="int16")[0][:, h].copy()
@@ -129,6 +170,11 @@ def _gap_batches(items, gaps, bs):
 
 def _f32(x):
     return x.astype(np.float32) / 32768.0
+
+
+def _channels_first(x):
+    """Batch (B, T) mono -> (B, 1, T); (B, T, M) all hydrophones (P3a) -> (B, M, T)."""
+    return x[:, None] if x.dim() == 2 else x.transpose(1, 2)
 
 
 def _batches(items, crops, bs):
@@ -171,7 +217,10 @@ class LevelTied(torch.nn.Module):
         y = self.inner(x, *cond)
         with torch.autocast(y.device.type, enabled=False):       # float32: no fp16 under/overflow
             y = y.float()
-            rx = x.float().pow(2).mean(-1, keepdim=True).sqrt()
+            if x.shape[1] == 1:
+                rx = x.float().pow(2).mean(-1, keepdim=True).sqrt()
+            else:                    # P3a: mono output tied to the RMS over all M input channels
+                rx = x.float().pow(2).mean(dim=(1, 2), keepdim=True).sqrt()
             ry = y.pow(2).mean(-1, keepdim=True).sqrt()
             return y * (rx / (ry + self.eps))
 
@@ -184,8 +233,10 @@ def pretrained_model(cfg):
 def enhance_full(model, x, device, gap=None):
     """One full utterance (float numpy) through the model; same length out. gap: FiLM models."""
     cond = [] if gap is None else [torch.from_numpy(np.asarray(gap, dtype=np.float32))[None].to(device)]
+    x = torch.from_numpy(np.asarray(x, dtype=np.float32))
+    x = x[None, None] if x.ndim == 1 else x.T[None]          # (T,) mono or (T, M) -> (1, M, T)
     with torch.no_grad():
-        y = model(torch.from_numpy(np.asarray(x, dtype=np.float32))[None, None].to(device), *cond)[0, 0]
+        y = model(x.to(device), *cond)[0, 0]
     return y.float().cpu().numpy()
 
 
@@ -226,6 +277,12 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         from src.film import film_model
         model_fn = lambda: film_model(cfg)
     base = (model_fn or (lambda: pretrained_model(cfg)))().to(device)
+    n_hyd = len(tc.get("hydrophones") or [])
+    if n_hyd > 1 and getattr(base, "chin", 1) != n_hyd:     # P3a: all M hydrophones in
+        n_before = sum(p.numel() for p in base.parameters())
+        widen_first_conv(base, n_hyd)
+        print(f"P3a: first conv widened to {n_hyd} input channels (pretrained weights copied / {n_hyd}): "
+              f"{n_before:,} -> {sum(p.numel() for p in base.parameters()):,} parameters", flush=True)
     model = LevelTied(base)                          # checkpoints store base (plain demucs) weights
     for p in model.parameters():
         p.requires_grad_(True)
@@ -292,7 +349,7 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
             sums, n_val, devs = np.zeros(3), sum(len(x) for x, _ in vb), []
             for (x, y), g in zip(vb, vg):
                 with _autocast(device, tc):
-                    est = model(x.to(device)[:, None], *cond(g))[:, 0]
+                    est = model(_channels_first(x.to(device)), *cond(g))[:, 0]
                 if use_film:
                     devs.append(base.last_film_dev)
                 terms = loss_terms(est, y.to(device), tc, asr_loss)
@@ -344,10 +401,18 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         for (x, y), g in zip(_batches(items, crops, tc["batch_size"]),
                              _gap_batches(items, train_gaps, tc["batch_size"])):
             x, y = x.to(device), y.to(device)
-            with _autocast(device, tc):
-                est = model(x[:, None], *cond(g))[:, 0]
-            loss, a, st = loss_terms(est, y, tc, asr_loss)
-            skipped = scaler_step(scaler, opt, loss)
+            micro = tc.get("micro_batch")
+            if micro and micro < len(x):       # P3a: gradient accumulation to the full batch size
+                def loss_of(sl, x=x, y=y, g=g):
+                    with _autocast(device, tc):
+                        est = model(_channels_first(x[sl]), *cond(None if g is None else g[sl]))[:, 0]
+                    return loss_terms(est, y[sl], tc, asr_loss)
+                skipped, (loss, a, st) = scaler_step_accum(scaler, opt, loss_of, n=len(x), micro=micro)
+            else:
+                with _autocast(device, tc):
+                    est = model(_channels_first(x), *cond(g))[:, 0]
+                loss, a, st = loss_terms(est, y, tc, asr_loss)
+                skipped = scaler_step(scaler, opt, loss)
             skips += int(skipped)
             if not skipped:                                    # an inf/nan loss would poison the mean
                 losses.append(loss.item())

@@ -270,3 +270,23 @@ whisper_lora_enc_2k:        # P2a control (user 2026-12-03): whisper_lora_2k wit
   eval_every: 124
   parts: [encoder]
   checkpoints: checkpoints/whisper_lora_enc_2k
+
+train_m4: &train_m4         # P3a (laptop GPU, user 2026-12-03): demucs_asr with ALL M = 4 hydrophones as input,
+  <<: *train_asr            # everything else as demucs_asr: asr_lambda 0.1, lr 1e-5, level tie, float16 + GradScaler,
+                            # losses float32, batch 32, init dns64, val WER on all 200 every 2 epochs
+  hydrophones: [0, 1, 2, 3] # first conv widened to 4 channels, pretrained weights copied / 4 (train_demucs.widen_first_conv)
+  exclude_flagged: true     # original 2000 minus its align_fail example (demucs_asr trained on all 2000)
+  max_epochs: 112           # = demucs_asr (results/train_log_demucs_asr.csv)
+  micro_batch: 16           # gradient accumulation 2 x 16 = batch 32. RTX 5060 8 GB probe (4 s crops, 4 ch, Whisper loss, fp16):
+                            # micro 32 -> 7.84 GiB alloc / 9.62 reserved, spills to host RAM (2.8 crops/s);
+                            # 16 -> 4.74 / 5.18 GiB, 48.9 crops/s; 8 -> 3.13 / 3.45 GiB, 45.7 crops/s
+  checkpoints: checkpoints/demucs_m4
+  log: checkpoints/demucs_m4/train_log.csv          # results/ belongs to the AWS session
+  curves: checkpoints/demucs_m4/train_curves.png
+
+train_m4_pilot:             # P3a pilot (~15 min): 500 train utterances, val WER on the fixed 50
+  <<: *train_m4
+  val_wer_n: 50
+  checkpoints: checkpoints/demucs_m4_pilot
+  log: checkpoints/demucs_m4_pilot/train_log.csv
+  curves: checkpoints/demucs_m4_pilot/train_curves.png
