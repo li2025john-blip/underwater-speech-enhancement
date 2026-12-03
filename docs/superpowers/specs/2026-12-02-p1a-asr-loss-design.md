@@ -49,3 +49,10 @@ in float32 outside autocast. GradScaler overflow skips are counted and logged pe
 
 ## Left to the builder
 Batch size, λ-pilot train subset size, val-WER cadence in pilots.
+
+## Tolerance check result (2026-12-03)
+Stated tolerance for "matches the 30 s pass": median relative L2 <= 0.10 and cosine >= 0.99 on the
+same 200 tokens. **Not met:** median rel. L2 0.33 (max 0.37), cosine 0.94 (22 val crops,
+`results/asr_feature_gap.csv`). The trimmed pass is used anyway (approved design) because it is
+applied identically to output and target; the loss therefore matches features of a *trimmed*
+encoder, not exactly the evaluator's 30 s view. float16 adds rel. L2 0.0014.
