@@ -311,3 +311,34 @@ def test_recorded_residual_is_probe_at_the_example_start(cfg):
     ch = load_channel_table(ROOT / cfg["channels"]["noise_table"])[m["channel"]]
     sub = load_channel_subset(ROOT / "data" / "channels" / f"{m['channel']}.mat", cfg["channels"]["hydrophones"])
     assert m["align_residual_samples"] == probe_residual(cfg, sub, ch, m["start"]) == 26
+
+
+# --- P0+ extended run pool (training only) ------------------------------------------
+
+def test_train_run_pool_only_for_listed_train_utterances():
+    import yaml
+    from src.channel import train_run_pool
+    cfg = yaml.safe_load(open(Path(__file__).resolve().parents[1] / "configs" / "data.yaml"))
+    base = cfg["channels"]["runs"]
+    for split in ("val", "test_seen", "test_unseen"):          # never extended, even if listed
+        assert train_run_pool(cfg, split, "u", {"u"}) == (base, "base")
+    assert train_run_pool(cfg, "train", "u", set()) == (base, "base")   # original 2000
+    runs, pool = train_run_pool(cfg, "train", "u", {"u"})
+    assert pool == "extended"
+    for fam in cfg["channels"]["train_families"]:
+        assert runs[fam][: len(base[fam])] == base[fam]               # base runs first, unchanged
+        assert set(runs[fam]) == set(base[fam]) | set(cfg["channels"]["extra_train_runs"].get(fam, []))
+    for fam in cfg["channels"]["held_out_families"]:
+        assert runs.get(fam, []) == base.get(fam, [])                 # held-out families untouched
+
+
+def test_train_run_pool_rejects_held_out_family():
+    import copy
+    import pytest
+    import yaml
+    from src.channel import train_run_pool
+    cfg = yaml.safe_load(open(Path(__file__).resolve().parents[1] / "configs" / "data.yaml"))
+    bad = copy.deepcopy(cfg)
+    bad["channels"]["extra_train_runs"] = {"black": ["black_2"]}
+    with pytest.raises(ValueError):
+        train_run_pool(bad, "train", "u", {"u"})

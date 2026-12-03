@@ -73,6 +73,16 @@ channels:
     blue:   [blue_1, blue_2]
     black:  [black]
     pink:   []
+  # P0+ only (approved 2026-12-02, TRAINING ONLY): extra runs of training families, sampled
+  # (family uniform, then run uniform over runs + extra) only by train utterances in
+  # manifests/train_extra.csv with batch >= extra_train_runs_from_batch. val, test_seen,
+  # test_unseen and the original 2000 train examples keep `runs` above. Inventory rows match
+  # results/channels.csv; yellow_5 delay spread 55 ms (< alignment.gap_guard_s 60 ms).
+  extra_train_runs:
+    purple: [purple_5]
+    yellow: [yellow_5]
+    blue:   [blue_3]
+  extra_train_runs_from_batch: 1
   hydrophones: [0, 1, 2, 3] # first M consecutive elements (0-based) of every array
   drift_margin_s: 0.05      # room beyond delay taps for phi_hat delay drift (checked after replay)
   replay_block: 1024        # src/replay_chunked.py time block (samples at fs_delay): 0.64 GB peak vs

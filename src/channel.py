@@ -162,6 +162,23 @@ def choose_family_run(rng, families, runs):
     return fam, runs[fam][int(rng.integers(len(runs[fam])))]
 
 
+def train_run_pool(cfg, split, utt_id, extra_ids):
+    """(runs, pool name) for one example. P0+ (final report): train utterances in extra_ids (the
+    manifests/train_extra.csv rows of batch >= channels.extra_train_runs_from_batch) sample from
+    channels.runs + channels.extra_train_runs (training families only); every other example uses
+    channels.runs unchanged, so its draws are exactly as before."""
+    c = cfg["channels"]
+    extra = c.get("extra_train_runs") or {}
+    if split != "train" or utt_id not in extra_ids or not extra:
+        return c["runs"], "base"
+    bad = set(extra) - set(c["train_families"])
+    if bad:
+        raise ValueError(f"extra_train_runs for non-training families {sorted(bad)}")
+    runs = {f: list(c["runs"].get(f, [])) + [r for r in extra.get(f, []) if r not in c["runs"].get(f, [])]
+            for f in set(c["runs"]) | set(extra)}
+    return runs, "extended"
+
+
 def split_window(split, n_total, train_val_fraction):
     """[lo, hi) in fs_delay samples of the run that a split's replays must lie in."""
     cut = int(np.floor(train_val_fraction * n_total))
@@ -264,11 +281,13 @@ def probe_residual(cfg, sub, ch, start):
     return int(lag - win)
 
 
-def simulate_channel(tx, speech_start, n_speech, cfg, split, utt_id, root):
+def simulate_channel(tx, speech_start, n_speech, cfg, split, utt_id, root, runs=None):
     """Step 6, SNR-independent part: shift up, replay through a sampled channel, draw noise.
 
     tx: 16 kHz [chirp | gap | clean]; speech occupies tx[speech_start : speech_start + n_speech].
     Draw order from default_rng(seed): family, run, start, noise file, then (train/val only) SNR.
+    runs: {family: [run, ...]} to sample from (default channels.runs); P0+ batches pass
+    channels.runs extended by channels.extra_train_runs (see train_run_pool).
     Returns {"y", "w_unit" (passband, unscaled noise), "y16", "w16_unit" (shifted down),
     "ps", "pn_unit", "ps16", "pn16_unit", "region", "band", "meta"}; mix with mix_at_snr().
     """
@@ -286,7 +305,7 @@ def simulate_channel(tx, speech_start, n_speech, cfg, split, utt_id, root):
     rng = np.random.default_rng(seed)
 
     families = c["held_out_families"] if split == "test_unseen" else c["train_families"]
-    family, run = choose_family_run(rng, families, c["runs"])
+    family, run = choose_family_run(rng, families, c["runs"] if runs is None else runs)
     ch = load_channel_table(root / c["noise_table"])[run]
     x_pb, f_shift = shift_up_for_channel(tx, cfg, ch)
     fs_pb = cfg["ssb"]["fs_passband_hz"]

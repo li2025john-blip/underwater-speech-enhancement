@@ -41,6 +41,9 @@ FIELDS = ["id", "utt_id", "split", "transcript", "speaker", "duration_s", "rx_pa
           "uwa_channels_version", "elapsed_s",
           # P0 (final report): appended last so the original columns keep their positions
           "chirp_path", "chirp_peak", "chirp_clipped"]
+# The run is `channel`. Whether an example sampled the P0+ extended run pool is fixed by config +
+# manifests (train_extra.csv batch >= channels.extra_train_runs_from_batch), not a column, so P0+
+# rows append under the header P0 wrote.
 
 
 def example_id(utt_id, snr):
@@ -79,14 +82,26 @@ def _init_worker(cfg, root, single_thread=False):
         os.environ.update({k: "1" for k in _THREAD_VARS})
         from threadpoolctl import threadpool_limits
         threadpool_limits(limits=1)
-    _W.update(cfg=cfg, root=Path(root), chirp=ensure_chirp_file(Path(root) / cfg["chirp"]["file"], cfg))
+    _W.update(cfg=cfg, root=Path(root), chirp=ensure_chirp_file(Path(root) / cfg["chirp"]["file"], cfg),
+              extra_ids=extended_pool_ids(cfg, root))
+
+
+def extended_pool_ids(cfg, root):
+    """Utterance ids that sample channels from the extended run pool (src.channel.train_run_pool):
+    manifests/train_extra.csv rows with batch >= channels.extra_train_runs_from_batch."""
+    p = Path(root) / cfg["paths"]["manifests"] / "train_extra.csv"
+    first = cfg["channels"].get("extra_train_runs_from_batch")
+    if first is None or not p.exists():
+        return frozenset()
+    with open(p, newline="") as f:
+        return frozenset(r["id"] for r in csv.DictReader(f) if int(r["batch"]) >= int(first))
 
 
 def _make_utterance(job):
     """All examples of one utterance: one channel draw + noise realization, mixed per SNR."""
     import importlib.metadata
 
-    from src.channel import mix_at_snr, simulate_channel
+    from src.channel import mix_at_snr, simulate_channel, train_run_pool
     from src.preprocess import align_and_crop, assemble_tx, clean_target
 
     split, row, snrs = job
@@ -94,7 +109,8 @@ def _make_utterance(job):
     t0 = time.time()
     clean = clean_target(root / row["path"], cfg)
     tx, s0 = assemble_tx(clean, chirp, cfg)
-    sim = simulate_channel(tx, s0, len(clean), cfg, split, row["id"], root)
+    runs, _ = train_run_pool(cfg, split, row["id"], _W["extra_ids"])
+    sim = simulate_channel(tx, s0, len(clean), cfg, split, row["id"], root, runs=runs)
     t_sim = time.time() - t0
     version = importlib.metadata.version("uwa-channels")
     out = []
@@ -207,6 +223,12 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
         utt = dropped.split("_snr", 1)[0]
         recorded.update((f"{dropped}_rx.flac", f"{dropped}_gap.flac", f"{dropped}_chirp.flac",
                          f"{utt}_clean.flac"))
+    if meta_path.exists() and meta_path.stat().st_size:
+        with open(meta_path, newline="") as f:
+            header = next(csv.reader(f), None)
+        if header is not None and header != FIELDS:
+            raise ValueError(f"{meta_path} header differs from FIELDS (added {sorted(set(FIELDS) - set(header))}, "
+                             f"missing {sorted(set(header) - set(FIELDS))}); not appending")
     if meta_path.exists():
         with open(meta_path, newline="") as f:
             for m in csv.DictReader(f):
