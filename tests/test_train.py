@@ -83,8 +83,9 @@ def make_split(tmp, split, n):
         rx = np.stack([clean + 0.02 * rng.standard_normal(len(clean)) for _ in range(4)], axis=1)
         sf.write(d / f"{u}_clean.flac", clean, FS, subtype="PCM_16")
         sf.write(d / f"{u}_rx.flac", rx, FS, subtype="PCM_16")
+        sf.write(d / f"{u}_gap.flac", 0.02 * rng.standard_normal((3040, 4)), FS, subtype="PCM_16")
         rows.append({"id": u, "utt_id": u, "transcript": "HELLO WORLD", "rx_path": f"{u}_rx.flac",
-                     "clean_path": f"{u}_clean.flac"})
+                     "clean_path": f"{u}_clean.flac", "gap_path": f"{u}_gap.flac"})
     with open(d / "metadata.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
@@ -298,3 +299,53 @@ def test_train_subset_uses_n_utterances(tiny):
     td.train(cfg, tmp / "data", max_epochs=1, model_fn=tiny_model, asr=lambda its: ["hello world"] * len(its),
              device="cpu", train_subset=2)
     assert list(csv.DictReader(open(tmp / "log.csv")))[1]["n_train"] == "2"
+
+
+# --- P1b: noise-gap FiLM ---------------------------------------------------------------------
+
+def tiny_film():
+    from src.film import FiLMDemucs
+    return FiLMDemucs(tiny_model(), emb_dim=8)
+
+
+def film_run(tiny, epochs):
+    tmp, cfg = tiny
+    cfg["train"].update(asr_lambda=0.1, film=True, film_lr=1e-3, lr=1e-4)
+    return td.train(cfg, tmp / "data", max_epochs=epochs, model_fn=tiny_film, device="cpu",
+                    asr=lambda its: ["hello world"] * len(its), asr_loss=lambda e, r: (e - r).pow(2).mean())
+
+
+def test_load_gaps_returns_hydrophone_gap_per_id(tiny):
+    tmp, cfg = tiny
+    g = td.load_gaps(cfg, tmp / "data", "val")
+    assert sorted(g) == ["val0", "val1"] and g["val0"].shape == (3040,) and g["val0"].dtype == np.int16
+
+
+def test_train_with_film_logs_film_dev_and_resumes(tiny):
+    tmp, _ = tiny
+    film_run(tiny, 1)
+    film_run(tiny, 2)
+    log = list(csv.DictReader(open(tmp / "log.csv")))
+    assert [r["epoch"] for r in log] == ["0", "1", "2"]
+    assert float(log[0]["film_dev"]) == pytest.approx(0.0, abs=1e-7)
+    assert float(log[2]["film_dev"]) > 0
+    from src.film import FiLMDemucs
+    tiny_film().load_state_dict(torch.load(tmp / "ckpt" / "latest.pt", weights_only=False)["model"])
+
+
+def test_film_optimizer_has_two_lr_groups(tiny):
+    tmp, _ = tiny
+    film_run(tiny, 1)
+    groups = torch.load(tmp / "ckpt" / "latest.pt", weights_only=False)["opt"]["param_groups"]
+    assert [g["lr"] for g in groups] == [1e-4, 1e-3]
+    n_new = sum(p.numel() for p in tiny_film().new_parameters())
+    assert len(groups[1]["params"]) == len(tiny_film().new_parameters()) and n_new > 0
+
+
+def test_config_has_train_film_noise_section_inheriting_train_asr():
+    cfg = yaml.safe_load(open(ROOT / "configs" / "data.yaml"))
+    f, a = cfg["train_film_noise"], cfg["train_asr"]
+    for k in ("asr_lambda", "lr", "amp_dtype", "batch_size"):
+        assert f[k] == a[k]
+    assert f["film"] is True and f["film_lr"] == 1e-4 and f["emb_dim"] == 64
+    assert f["checkpoints"] == "checkpoints/demucs_film_noise" and f["log"] != a["log"]

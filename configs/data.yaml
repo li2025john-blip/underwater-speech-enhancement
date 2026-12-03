@@ -164,7 +164,7 @@ train:                      # scripts/train_demucs.py (CLAUDE.md Block 3): full 
   log: results/train_log.csv
   curves: results/train_curves.png
 
-train_asr:                  # P1a (final report): ASR-aware loss, merged over `train` (train_demucs.py --section train_asr)
+train_asr: &train_asr       # P1a (final report): ASR-aware loss, merged over `train` (train_demucs.py --section train_asr)
   # loss = L_ASR + asr_lambda * L_STFT. L_ASR = mean squared difference of frozen Whisper small.en encoder
   # features (src/asr_loss.py: differentiable per-example log-mel, position table trimmed to the 4 s crop =
   # 200 tokens, same pass for output and target, both scaled to clean_target.target_rms_dbfs first).
@@ -178,6 +178,15 @@ train_asr:                  # P1a (final report): ASR-aware loss, merged over `t
   checkpoints: checkpoints/demucs_asr
   log: results/train_log_demucs_asr.csv
   curves: results/train_curves_demucs_asr.png
+
+train_film_noise:           # P1b: P1a configuration + noise-gap FiLM (src/film.py), merged over `train`
+  <<: *train_asr            # asr_lambda 0.1, lr 1e-5 (dns64 parameters), fp16, batch 32; init dns64
+  film: true                # FiLM after each Demucs encoder layer from a CNN embedding of the _gap (hydrophone 0)
+  emb_dim: 64
+  film_lr: 1.0e-4           # new parameters (noise encoder + gamma/beta) start at identity; 1e-5 barely moves them
+  checkpoints: checkpoints/demucs_film_noise
+  log: results/train_log_demucs_film_noise.csv
+  curves: results/train_curves_demucs_film_noise.png
 
 whisper:
   model: small.en

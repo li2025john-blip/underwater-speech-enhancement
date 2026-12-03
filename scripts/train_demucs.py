@@ -28,7 +28,8 @@ sys.path.insert(0, str(ROOT))
 from src.metrics import corpus_wer  # noqa: E402
 
 LOG_FIELDS = ["epoch", "train_loss", "val_loss", "val_wer", "val_wer_n", "lr", "batch_size", "n_train", "seconds",
-              "train_asr", "train_stft", "val_asr", "val_stft", "amp_skips"]   # last 5: P1a (blank for STFT only)
+              "train_asr", "train_stft", "val_asr", "val_stft", "amp_skips",   # P1a (blank for STFT only)
+              "film_dev"]                                  # P1b: mean |gamma-1|+|beta| on val (blank without FiLM)
 
 
 def section_config(cfg, section):
@@ -110,6 +111,22 @@ def load_split(cfg, data_root, split):
     return out
 
 
+def load_gaps(cfg, data_root, split):
+    """{id: noise-only gap (train.hydrophone) int16} for the split (P1b FiLM conditioning)."""
+    h = cfg["train"]["hydrophone"]
+    d = Path(data_root) / split
+    with open(d / "metadata.csv", newline="") as f:
+        return {m["id"]: sf.read(d / m["gap_path"], dtype="int16")[0][:, h].copy() for m in csv.DictReader(f)}
+
+
+def _gap_batches(items, gaps, bs):
+    """Gap tensors aligned with _batches(items, ...); [None, ...] without gaps."""
+    if gaps is None:
+        return [None] * ((len(items) + bs - 1) // bs)
+    return [torch.from_numpy(np.stack([_f32(gaps[it[0]]) for it in items[i:i + bs]]))
+            for i in range(0, len(items), bs)]
+
+
 def _f32(x):
     return x.astype(np.float32) / 32768.0
 
@@ -150,8 +167,8 @@ class LevelTied(torch.nn.Module):
         super().__init__()
         self.inner, self.eps = inner, eps
 
-    def forward(self, x):
-        y = self.inner(x)
+    def forward(self, x, *cond):
+        y = self.inner(x, *cond)
         with torch.autocast(y.device.type, enabled=False):       # float32: no fp16 under/overflow
             y = y.float()
             rx = x.float().pow(2).mean(-1, keepdim=True).sqrt()
@@ -164,10 +181,11 @@ def pretrained_model(cfg):
     return getattr(pretrained, cfg["baselines"]["demucs_model"])()
 
 
-def enhance_full(model, x, device):
-    """One full utterance (float numpy) through the model; same length out."""
+def enhance_full(model, x, device, gap=None):
+    """One full utterance (float numpy) through the model; same length out. gap: FiLM models."""
+    cond = [] if gap is None else [torch.from_numpy(np.asarray(gap, dtype=np.float32))[None].to(device)]
     with torch.no_grad():
-        y = model(torch.from_numpy(np.asarray(x, dtype=np.float32))[None, None].to(device))[0, 0]
+        y = model(torch.from_numpy(np.asarray(x, dtype=np.float32))[None, None].to(device), *cond)[0, 0]
     return y.float().cpu().numpy()
 
 
@@ -203,13 +221,25 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
     tc, fs = cfg["train"], cfg["audio"]["fs"]
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     max_epochs = max_epochs or tc["max_epochs"]
+    use_film = bool(tc.get("film"))
+    if model_fn is None and use_film:
+        from src.film import film_model
+        model_fn = lambda: film_model(cfg)
     base = (model_fn or (lambda: pretrained_model(cfg)))().to(device)
     model = LevelTied(base)                          # checkpoints store base (plain demucs) weights
     for p in model.parameters():
         p.requires_grad_(True)
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"trainable parameters: {n_params:,} (full fine-tuning)", flush=True)
-    opt = torch.optim.Adam(model.parameters(), lr=tc["lr"])
+    if use_film:                 # P1b: new (noise encoder + FiLM) parameters at their own lr
+        new = {id(p) for p in base.new_parameters()}
+        opt = torch.optim.Adam([
+            {"params": [p for p in model.parameters() if id(p) not in new], "lr": tc["lr"]},
+            {"params": base.new_parameters(), "lr": tc["film_lr"]}])
+        print(f"FiLM: {sum(p.numel() for p in base.new_parameters()):,} extra parameters "
+              f"(noise encoder + gamma/beta, lr {tc['film_lr']})", flush=True)
+    else:
+        opt = torch.optim.Adam(model.parameters(), lr=tc["lr"])
     use_asr = tc.get("asr_lambda") is not None
     if use_asr and asr_loss is None:
         asr_loss = asr_feature_loss(cfg, device)
@@ -242,6 +272,10 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         train_items = [train_items[i] for i in sorted(keep)]
     val_items = load_split(cfg, data_root, "val")
     vb = val_batches(cfg, data_root, val_items)
+    train_gaps = load_gaps(cfg, data_root, "train") if use_film else None
+    val_gaps = load_gaps(cfg, data_root, "val") if use_film else None
+    vg = _gap_batches(val_items, val_gaps, tc["batch_size"])
+    cond = lambda g: [] if g is None else [g.to(device)]
     wsub = wer_subset(cfg, val_items)
     if best_wer_n != len(wsub):                   # WERs on different subsets are not comparable
         if best_wer_n is not None:
@@ -255,10 +289,12 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         nonlocal asr
         model.eval()
         with torch.no_grad():
-            sums, n_val = np.zeros(3), sum(len(x) for x, _ in vb)
-            for x, y in vb:
+            sums, n_val, devs = np.zeros(3), sum(len(x) for x, _ in vb), []
+            for (x, y), g in zip(vb, vg):
                 with _autocast(device, tc):
-                    est = model(x.to(device)[:, None])[:, 0]
+                    est = model(x.to(device)[:, None], *cond(g))[:, 0]
+                if use_film:
+                    devs.append(base.last_film_dev)
                 terms = loss_terms(est, y.to(device), tc, asr_loss)
                 sums += [0.0 if t is None else t.item() * len(x) for t in terms]
             val_loss, val_asr, val_stft = sums / n_val
@@ -267,9 +303,12 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
             if asr is None:
                 from src.asr import transcribe
                 asr = lambda its: transcribe([a for _, a in its], cfg)
-            hyps = asr([(i, enhance_full(model, _f32(rx), device)) for i, _, rx, _ in wsub])
+            hyps = asr([(i, enhance_full(model, _f32(rx), device, _f32(val_gaps[i]) if use_film else None))
+                        for i, _, rx, _ in wsub])
             val_wer = round(corpus_wer([t for _, t, _, _ in wsub], hyps), 6)
         comps = {"val_asr": round(val_asr, 6), "val_stft": round(val_stft, 6)} if use_asr else {}
+        if use_film:
+            comps["film_dev"] = round(float(np.mean(devs)), 7)
         return round(val_loss, 6), val_wer, comps
 
     def log_row(epoch, train_loss, val_loss, val_wer, t0, extra=None):
@@ -302,10 +341,11 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         items = [train_items[i] for i in order]
         crops = [tuple(_f32(a) for a in crop_pair(rx, c, n, rng)) for _, _, rx, c in items]
         losses, comps, skips = [], [], 0
-        for x, y in _batches(items, crops, tc["batch_size"]):
+        for (x, y), g in zip(_batches(items, crops, tc["batch_size"]),
+                             _gap_batches(items, train_gaps, tc["batch_size"])):
             x, y = x.to(device), y.to(device)
             with _autocast(device, tc):
-                est = model(x[:, None])[:, 0]
+                est = model(x[:, None], *cond(g))[:, 0]
             loss, a, st = loss_terms(est, y, tc, asr_loss)
             skipped = scaler_step(scaler, opt, loss)
             skips += int(skipped)
