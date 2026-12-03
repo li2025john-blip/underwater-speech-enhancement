@@ -115,9 +115,15 @@ def main():
     ap.add_argument("--config", default=ROOT / "configs/data.yaml")
     ap.add_argument("--subset", action="store_true")
     ap.add_argument("--allow-extra", action="store_true")
+    ap.add_argument("--max-chirp-clip-frac", type=float, default=None,
+                    help="fail if more than this fraction of examples have chirp_clipped set")
     args = ap.parse_args()
     cfg = yaml.safe_load(open(args.config))
     problems, stats = verify(Path(args.old) / args.split, Path(args.new) / args.split, cfg, args.subset, args.allow_extra)
+    if args.max_chirp_clip_frac is not None and stats["chirps"] \
+            and stats["chirp_clipped"] > args.max_chirp_clip_frac * stats["chirps"]:
+        problems.append(f"chirp_clipped {stats['chirp_clipped']} / {stats['chirps']} exceeds "
+                        f"{args.max_chirp_clip_frac:.1%}: propose a separate chirp gain")
     for p in problems:
         print("MISMATCH", p)
     print(f"{args.split}: {stats} problems {len(problems)}")

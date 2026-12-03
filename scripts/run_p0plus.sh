@@ -16,7 +16,7 @@ for b in $BATCHES; do
   echo "=== $(date '+%F %T') generate train (batch $b)"
   python scripts/make_dataset.py --split train --workers "$WORKERS" --out data/processed_v2
   echo "=== $(date '+%F %T') verify train (batch $b)"
-  python scripts/verify_regenerated.py --split train --allow-extra | tee "logs/p0plus_verify_batch$b.txt" | tail -20
+  python scripts/verify_regenerated.py --split train --allow-extra --max-chirp-clip-frac 0.01 | tee "logs/p0plus_verify_batch$b.txt" | tail -20
   echo "=== $(date '+%F %T') rsync train (batch $b)"
   rsync -a --partial --stats data/processed_v2/train/ aws:~/data/processed_v2/train/ | grep -E "Number of (regular )?files|Total file size"
   ssh aws "ls ~/data/processed_v2/train | wc -l; tail -n +2 ~/data/processed_v2/train/metadata.csv | wc -l" | paste -sd' ' | sed "s/^/=== remote train: files, rows: /"
