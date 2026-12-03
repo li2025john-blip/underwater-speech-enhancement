@@ -255,3 +255,10 @@ whisper_lora:               # P2a (final report, laptop GPU): scripts/train_whis
   fairness_tolerance_points: 0.5
   training_cutoff: "2026-12-04 07:45"   # CLAUDE.md (PT): no training after this
   checkpoints: checkpoints/whisper_lora
+
+whisper_lora_2k:            # P2a control (user 2026-12-03): identical settings to whisper_lora, merged over it,
+  # trained on the ORIGINAL 2000 train examples only (same data as demucs_asr), for a fair comparison
+  data_root: data/processed
+  expected_excluded: 1      # the original split's one align_fail example
+  eval_every: 124           # = 1 epoch (1999 // 16 steps); measurement cadence only, training is unchanged
+  checkpoints: checkpoints/whisper_lora_2k

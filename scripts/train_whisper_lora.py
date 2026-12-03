@@ -4,6 +4,7 @@
   python scripts/train_whisper_lora.py --probe 4,8,12,16     # GPU memory / speed per batch size
   python scripts/train_whisper_lora.py --max-steps 300 --tag pilot   # pilot
   python scripts/train_whisper_lora.py --stop-at "2026-12-03 08:30"  # full run (resumes latest.pt)
+  python scripts/train_whisper_lora.py --section whisper_lora_2k [--fairness]   # control on the original 2000
 
 Data: whisper_lora.data_root (processed_v2) train, hydrophone 0 of {id}_rx.flac, examples with
 align_fail excluded; target = LibriSpeech transcript. Val = the whole val split (200), as in
@@ -358,10 +359,12 @@ def main():
     ap.add_argument("--train-limit", type=int, default=None)
     ap.add_argument("--stop-at", default=None, help="local time 'YYYY-MM-DD HH:MM'")
     ap.add_argument("--tag", default="", help="subdirectory of the checkpoint dir (pilots)")
-    ap.add_argument("--set", action="append", default=[], help="override whisper_lora key=value (yaml)")
+    ap.add_argument("--section", default="whisper_lora",
+                    help="config section; any section other than whisper_lora is merged over whisper_lora")
+    ap.add_argument("--set", action="append", default=[], help="override a config key=value (yaml)")
     a = ap.parse_args()
     cfg = yaml.safe_load(open(a.config))
-    lc = cfg["whisper_lora"]
+    lc = {**cfg["whisper_lora"], **(cfg[a.section] if a.section != "whisper_lora" else {})}
     for kv in a.set:
         k, v = kv.split("=", 1)
         lc[k] = yaml.safe_load(v)
