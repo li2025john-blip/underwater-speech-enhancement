@@ -1,0 +1,5 @@
+step,method,split,wer_0db,wer_5db,wer_10db,wer_20db
+baseline fine-tune (STFT loss),demucs_ft_wer,test_seen,0.9006,0.586,0.322,0.1019
+baseline fine-tune (STFT loss),demucs_ft_wer,test_unseen,0.7716,0.456,0.2276,0.0759
++ ASR loss,demucs_asr,test_seen,0.718,0.435,0.2508,0.0889
++ ASR loss,demucs_asr,test_unseen,0.6078,0.3204,0.1745,0.0696

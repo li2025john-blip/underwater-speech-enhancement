@@ -1,5 +1,10 @@
 # Final report notes
 
+Every test number below comes from `scripts/evaluate.py` (Whisper `small.en`, greedy, English
+normalizer, corpus WER, 1000 paired utterance resamples, 95% intervals). Test sets were read only
+for final scoring. Schedule: start 2026-12-02 19:45 PT; training cutoff 2026-12-04 07:45 PT;
+results freeze 2026-12-04 11:45 PT.
+
 ## P0 / P0+ — data generation (laptop)
 
 ### P0: regenerated with chirps (`data/processed_v2/`)
@@ -30,3 +35,92 @@
   spread 55 ms (previous max 45 ms) is still inside the 60 ms gap guard.
 - Alignment failures are kept on disk (`align_fail` only marks them); every flagged P0+ example is
   listed in the batch reports to exclude from training.
+
+## P1a — ASR-aware loss (`demucs_asr`), AWS
+
+### What ran
+- **Loss:** `L = L_ASR + λ·L_STFT`, λ = 0.1.
+  - `L_ASR` is the mean squared difference of frozen Whisper `small.en` encoder features (the
+    evaluator's own weights). It runs through a differentiable float32 log-mel, with Whisper's
+    max−8 dB clamp taken per example.
+  - Output and target are each scaled to −30 dBFS before the log-mel.
+  - `L_STFT` is the existing RMS-normalized multi-resolution STFT magnitude loss. The level tie
+    (`LevelTied`) is kept. Code: `src/asr_loss.py`, `scripts/train_demucs.py --section train_asr`.
+- **Short crops:** the 4 s crop gives 200 encoder tokens. The encoder runs with its position table
+  trimmed to 200 entries, and the same trimmed pass is used for the output and the target.
+  Evaluation uses standard, unmodified Whisper.
+- **Training:**
+  - Initialized from `dns64`, full fine-tuning (33,533,569 parameters), Adam at lr 1e-5.
+  - Batch 32 of 4 s crops, train split (2000 utterances), hydrophone 0.
+  - float16 autocast with GradScaler. The T4 has no fast bfloat16; this was approved. The level
+    tie, RMS scaling, log-mel and losses run in float32 outside autocast.
+- **Pilots** (15 min each, full train set, val WER on the fixed 50-utterance subset):
+
+  | λ | best val WER (n=50) | last check (epoch 12) |
+  |---|---|---|
+  | **0.1** | **30.1%** (epoch 10) | 32.6% |
+  | 1 | 33.0% (epoch 8) | 34.4% |
+
+- **Full run** (tmux `demucs_asr`, 2026-12-03 04:37–07:51 UTC, stopped by the time budget):
+  - 112 epochs, about 57 s per epoch plus about 95 s per val-WER check on all 200 val utterances.
+  - `best_wer.pt` = **epoch 110, val WER 31.1%** (n=200). For reference, raw val is 36.0%,
+    zero-shot 57.9% and `demucs_ft_wer` 38.2%.
+  - The 2 h fallback check passed: the best val WER at 2 h was 33.2%, below 38.2%.
+  - GradScaler skipped 9 steps in total: 5 at start-up back-off in epoch 1, then isolated single
+    overflows.
+- **Curves:** `train_curves_demucs_asr.png`. The val loss was still falling at the cutoff, and val
+  WER was still drifting down (31–33% over the last 20 epochs). **The model had not converged.**
+
+### Test results (families combined; WER %, 95% CI)
+
+| split | SNR | raw | demucs_ft_wer | **demucs_asr** | demucs_asr − raw (paired) |
+|---|---|---|---|---|---|
+| test_seen | 0 | 74.0 | 90.1 | **71.8** [68.2, 75.5] | −2.2 [−5.0, +0.7] |
+| test_seen | 5 | 45.5 | 58.6 | **43.5** [40.0, 46.9] | −2.0 [−4.8, +1.0] |
+| test_seen | 10 | 24.0 | 32.2 | 25.1 [22.3, 27.9] | +1.1 [−0.6, +2.8] |
+| test_seen | 20 | 9.3 | 10.2 | **8.9** [7.5, 10.4] | −0.4 [−1.2, +0.5] |
+| test_unseen | 0 | 72.2 | 77.2 | **60.8** [55.0, 67.7] | −11.4 [−24.7, +0.7] |
+| test_unseen | 5 | 34.1 | 45.6 | **32.0** [29.3, 34.9] | −2.0 [−4.2, +0.3] |
+| test_unseen | 10 | 17.5 | 22.8 | 17.5 [15.0, 20.0] | −0.1 [−1.9, +1.9] |
+| test_unseen | 20 | 7.4 | 7.6 | **7.0** [5.8, 8.1] | −0.4 [−1.1, +0.3] |
+
+- **First enhancer that doesn't hurt Whisper.** The STFT-only fine-tune (`demucs_ft_wer`) was worse
+  than raw at every SNR, by up to 16 points. `demucs_asr` is equal to raw or slightly better at 7
+  of 8 points; test_seen 10 dB is +1.1, inside its interval. **No paired interval excludes zero**,
+  so the gain over raw is not significant at 95%. The largest effect is test_unseen at 0 dB
+  (−11.4 points). Its interval is wide because a few raw utterances have very large insertion
+  (hallucination) errors.
+- **Against the STFT-only fine-tune:** `demucs_asr` is lower at every point, by 0.6 to 18 points.
+  The paired comparison `compare_demucs_ft_wer_vs_demucs_asr.csv` is **not produced yet** (see
+  below).
+- **Signal metrics:** STOI is higher than raw at every point (for example, test_seen 0 dB: 0.672
+  vs 0.536). si_sdr_pc is about −2.4 dB on test_seen and −1.7 dB on test_unseen, roughly flat
+  across SNR.
+
+### Deviations, caveats, surprises
+- **Feature-gap tolerance is not met.** Stated tolerance: median relative L2 ≤ 0.10 and
+  cosine ≥ 0.99 between the trimmed 4 s pass and the standard 30 s pass on the same 200 tokens.
+  - Measured on 22 val crops (`asr_feature_gap.csv`): median relative L2 0.33 (max 0.37),
+    cosine 0.94.
+  - For scale, the clean-vs-received gap the loss closes is 0.66, and float16 adds 0.0014.
+    Against the crop's tokens inside the full utterance the gap is 0.57.
+  - So `L_ASR` matches features of a *trimmed* encoder, not exactly what the evaluator sees. It
+    helped anyway.
+- **Pilot subset vs. full set.** The pilots' 50-utterance val subset gives lower WERs than all 200
+  (epoch 10 with the same configuration: 30.1% on n=50 in the pilot vs 39.8% on n=200 in the full run). λ was chosen on n=50, as the spec says.
+- **Batch 32** rather than the maximum that fits (about 48). Throughput levels off at 32
+  (42 crops/s), and 32 keeps headroom for val-WER decoding.
+- **Pilots used the full train set,** not a subset: an epoch is about 57 s, so 15 min gave 12
+  epochs.
+- **Environment:** AWS uses the DLAMI `/opt/pytorch` env (torch 2.14.1+cu130, unchanged).
+  `denoiser` was installed with `--no-deps` (approved) and `pytest` was added.
+- **Code review** (fresh reviewer on the whole P1a diff): no critical findings. Deferred minors:
+  - an all-skipped epoch would log NaN train loss;
+  - an fp16 overflow during validation is not counted;
+  - resume doesn't check the saved config;
+  - resuming a pre-P1a log appends rows under the old header;
+  - there's no `best_wer.pt` if a run stops before epoch 2.
+- **Missing paired comparison vs. `demucs_ft_wer`.** `evaluate.py --compare` needs the method's
+  audio files. AWS has only `demucs_ft_wer`'s cached transcripts, not its audio or its checkpoint.
+  These live on the laptop.
+- **GPU time:** about 4.2 h of the 5 h budget (measurements, two pilots, full run, scoring).
