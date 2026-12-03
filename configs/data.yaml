@@ -213,3 +213,32 @@ extra_train:                # P0+ (final report): scripts/extend_train_manifest.
   # (peak >= 1, i.e. crest factor > 30 dB); screened over all 5140 on 2026-12-02 (original 2000: max
   # peak 0.907). Dropped after shuffling, so no other utterance changes batch.
   exclude_ids: [27-124992-0065, 8609-262281-0036]   # peaks 1.072 (batch 1), 1.001 (batch 2)
+
+whisper_lora:               # P2a (final report, laptop GPU): scripts/train_whisper_lora.py, src/lora.py
+  # LoRA on the evaluator's own openai-whisper small.en (no peft); base weights frozen. Raw received
+  # audio (hydrophone 0), no enhancer. Format = what src/asr.py decodes (timestamp mode, 30 s window).
+  data_root: data/processed_v2
+  hydrophone: 0
+  expected_excluded: 5      # align_fail train examples left out (1 original + 4 P0+; user 2026-12-03)
+  r: 16
+  alpha: 32
+  dropout: 0.05
+  parts: [encoder, decoder]
+  attn_targets: [query, key, value, out]   # self- and cross-attention
+  mlp: true                 # also fc1/fc2 of every block
+  p_timestamps: 1.0         # fraction of targets in timestamp format (the evaluator decodes with timestamps)
+  lr: 5.0e-4                # AdamW; linear warmup then cosine to lr_min_fraction * lr
+  lr_min_fraction: 0.1
+  warmup_steps: 100
+  weight_decay: 0.01
+  grad_clip: 1.0
+  amp_dtype: bfloat16       # RTX 5060 (Blackwell)
+  grad_checkpointing: true  # encoder blocks recomputed in backward
+  batch_size: 16            # --probe (longest val utts, RTX 5060 8 GB): no checkpointing 4 -> 4.95 GiB 15.2 utt/s, 8 -> 8.36 GiB
+                            # (spills to host RAM, 1.9 utt/s); checkpointing 8 -> 3.10 GiB 11.8 utt/s, 16 -> 4.81 GiB 11.9 utt/s
+  max_epochs: 3
+  eval_every: 400           # steps; val loss + val WER on all 200 val utterances
+  seed: 230
+  fairness_tolerance_points: 0.5
+  training_cutoff: "2026-12-04 07:45"   # CLAUDE.md (PT): no training after this
+  checkpoints: checkpoints/whisper_lora
