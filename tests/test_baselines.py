@@ -168,3 +168,42 @@ def test_finetuned_output_is_levelled_to_the_input(tmp_path):
     y = baselines.enhance("demucs_ft_run1", x, None, cfg)
     baselines._DEMUCS.clear()
     assert np.sqrt(np.mean(y ** 2)) == pytest.approx(np.sqrt(np.mean(x ** 2)), rel=1e-3)
+
+
+# --- P1b: FiLM methods and the mismatched-gap control ----------------------------------------
+
+def test_mismatch_donors_differ_in_utt_and_are_deterministic():
+    from baselines import mismatch_donors
+    meta = [{"id": f"u{u}_snr+{s}", "utt_id": f"u{u}"} for u in range(6) for s in (0, 5, 10, 20)]
+    utt = {m["id"]: m["utt_id"] for m in meta}
+    d = mismatch_donors(meta, 7)
+    assert sorted(d) == sorted(utt) and all(utt[i] != utt[j] for i, j in d.items())
+    assert d == mismatch_donors(meta, 7) and d != mismatch_donors(meta, 8)
+
+
+@needs_dns64
+def test_film_methods_use_own_vs_donor_gap(tmp_path):
+    # Catches: the gap not reaching the model, or the mismatch run silently using the own gap.
+    import copy
+    import torch
+    import baselines
+    from src.film import film_model
+    m = film_model(CFG)
+    with torch.no_grad():
+        for lin in m.gamma:
+            lin.weight.normal_(0, 0.3)
+    ck = tmp_path / "w.pt"
+    torch.save({"model": m.state_dict(), "epoch": 1}, ck)
+    cfg = copy.deepcopy(CFG)
+    cfg["baselines"]["finetuned"] = {"demucs_film_noise": str(ck), "demucs_film_noise_mismatch": str(ck)}
+    data, rows = make_split(tmp_path)
+    out = tmp_path / "outputs"
+    for method in ("demucs_film_noise", "demucs_film_noise_mismatch"):
+        baselines._DEMUCS.clear()
+        assert baselines.run_method(method, "test_seen", cfg, data, out) == 3
+    baselines._DEMUCS.clear()
+    a, _ = sf.read(out / "demucs_film_noise" / "test_seen" / f"{rows[0]['id']}.flac")
+    b, _ = sf.read(out / "demucs_film_noise_mismatch" / "test_seen" / f"{rows[0]['id']}.flac")
+    assert a.shape == b.shape and np.abs(a - b).max() > 1e-3
+    donors = list(csv.DictReader(open(out / "demucs_film_noise_mismatch" / "test_seen" / "donors.csv")))
+    assert len(donors) == 3 and all(r["id"] != r["donor_id"] for r in donors)

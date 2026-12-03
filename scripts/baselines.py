@@ -28,8 +28,10 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 from src.enhance import peak_guard, wiener_filter  # noqa: E402
 
-METHODS = ["raw", "wiener", "demucs_zeroshot", "demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr"]
-FINETUNED = ("demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr")
+METHODS = ["raw", "wiener", "demucs_zeroshot", "demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr",
+           "demucs_film_noise", "demucs_film_noise_mismatch"]
+FILM = ("demucs_film_noise", "demucs_film_noise_mismatch")     # P1b: conditioned on a _gap
+FINETUNED = ("demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr") + FILM
 _DEMUCS = {}
 
 
@@ -39,7 +41,11 @@ def _demucs(cfg, method):
 
     if _DEMUCS.get("method") != method:
         dev = "cuda" if torch.cuda.is_available() else "cpu"
-        model = getattr(pretrained, cfg["baselines"]["demucs_model"])()
+        if method in FILM:
+            from src.film import film_model
+            model = film_model(cfg)
+        else:
+            model = getattr(pretrained, cfg["baselines"]["demucs_model"])()
         if method in FINETUNED:
             from train_demucs import LevelTied
             ck = Path(cfg["baselines"]["finetuned"][method])
@@ -65,12 +71,29 @@ def enhance(method, x, gap, cfg):
         import torch
 
         d = _demucs(cfg, method)
+        cond = [torch.from_numpy(gap).float()[None].to(d["dev"])] if method in FILM else []
         with torch.no_grad():
-            y = d["model"](torch.from_numpy(x).float()[None, None].to(d["dev"]))[0, 0].cpu().numpy()
+            y = d["model"](torch.from_numpy(x).float()[None, None].to(d["dev"]), *cond)[0, 0].cpu().numpy()
         if len(y) != len(x):
             raise ValueError(f"demucs output length {len(y)} != input length {len(x)}")
         return y.astype(np.float64)
     raise ValueError(f"unknown method {method!r}")
+
+
+def _utt(m):
+    return m.get("utt_id") or m["id"].rsplit("_snr", 1)[0]
+
+
+def mismatch_donors(meta, seed):
+    """{id: donor id}: for each example, a uniformly drawn example of a different utterance (P1b
+    mismatched-probe control). Deterministic in (seed, set of ids)."""
+    meta = sorted(meta, key=lambda m: m["id"])
+    rng = np.random.default_rng(seed)
+    out = {}
+    for m in meta:
+        cands = [c["id"] for c in meta if _utt(c) != _utt(m)]
+        out[m["id"]] = cands[int(rng.integers(len(cands)))]
+    return out
 
 
 def run_method(method, split, cfg, data_root, outputs_root, force=False):
@@ -81,13 +104,21 @@ def run_method(method, split, cfg, data_root, outputs_root, force=False):
     out.mkdir(parents=True, exist_ok=True)
     with open(src / "metadata.csv", newline="") as f:
         meta = list(csv.DictReader(f))
+    gap_of = {m["id"]: m["gap_path"] for m in meta} if "gap_path" in meta[0] else {}
+    if method == "demucs_film_noise_mismatch":
+        donors = mismatch_donors(meta, cfg["baselines"]["mismatch_seed"])
+        with open(out / "donors.csv", "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["id", "donor_id"])
+            w.writerows(sorted(donors.items()))
+        gap_of = {i: gap_of[j] for i, j in donors.items()}
     n = 0
     for k, m in enumerate(meta):
         path = out / f"{m['id']}.flac"
         if path.exists() and not force:
             continue
         x = sf.read(src / m["rx_path"])[0][:, h]
-        gap = sf.read(src / m["gap_path"])[0][:, h] if method == "wiener" else None
+        gap = sf.read(src / gap_of[m["id"]])[0][:, h] if method == "wiener" or method in FILM else None
         y = x if method == "raw" else peak_guard(enhance(method, x, gap, cfg), cfg["audio"]["max_peak"])
         tmp = path.with_name(path.name + ".partial")
         sf.write(tmp, y, cfg["audio"]["fs"], subtype=cfg["audio"]["subtype"], format="FLAC")
