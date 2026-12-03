@@ -159,7 +159,7 @@ train_asr:                  # P1a (final report): ASR-aware loss, merged over `t
   # features (src/asr_loss.py: differentiable per-example log-mel, position table trimmed to the 4 s crop =
   # 200 tokens, same pass for output and target, both scaled to clean_target.target_rms_dbfs first).
   # L_STFT = train's RMS-normalized MR-STFT magnitude loss. Level tie kept. Init dns64.
-  asr_lambda: 1.0           # placeholder until the pilots (0.1 vs 1) pick it by val WER (50 utterances)
+  asr_lambda: 0.1           # pilots 2026-12-03 (15 min each, val WER on 50): best 30.1% (lambda 0.1) vs 33.0% (lambda 1)
   lr: 1.0e-5
   amp_dtype: float16        # T4 (Turing) has no fast bfloat16: fp16 autocast + GradScaler (approved 2026-12-02);
                             # level tie, RMS normalizations, log-mel and losses in float32 outside autocast
