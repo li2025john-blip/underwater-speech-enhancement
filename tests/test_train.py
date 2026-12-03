@@ -218,3 +218,83 @@ def test_plot_curves_draws_reference_lines(tmp_path):
                                                            "val_loss": 6.6, "val_wer": 0.4, "val_wer_n": 200})
     td.plot_curves(log, tmp_path / "c.png", references={"raw (no enhancement)": 0.36})
     assert (tmp_path / "c.png").stat().st_size > 5000
+
+
+# --- P1a: ASR-aware loss section, fp16 GradScaler, float32 level tie ------------------------
+
+def test_section_config_merges_over_train_without_touching_the_original():
+    cfg = {"train": {"lr": 1e-4, "batch_size": 16}, "train_asr": {"lr": 1e-5, "asr_lambda": 0.1}}
+    out = td.section_config(cfg, "train_asr")
+    assert out["train"] == {"lr": 1e-5, "batch_size": 16, "asr_lambda": 0.1}
+    assert cfg["train"] == {"lr": 1e-4, "batch_size": 16}
+    assert td.section_config(cfg, "train") is cfg
+
+
+def test_config_has_a_train_asr_section_with_float16_and_own_outputs():
+    s = CFG["train_asr"]
+    assert s["amp_dtype"] == "float16" and s["lr"] == 1e-5 and s["asr_lambda"] > 0
+    assert s["checkpoints"] != CFG["train"]["checkpoints"] and s["log"] != CFG["train"]["log"]
+
+
+def test_loss_terms_adds_lambda_weighted_stft_to_asr():
+    tc = dict(CFG["train"], asr_lambda=0.5)
+    est, ref = torch.randn(2, FS), torch.randn(2, FS)
+    asr = lambda e, r: (e - r).pow(2).mean()
+    total, a, s = td.loss_terms(est, ref, tc, asr)
+    assert a.item() == pytest.approx(asr(est, ref).item())
+    assert s.item() == pytest.approx(td.mrstft_loss(est, ref, tc).item())
+    assert total.item() == pytest.approx(a.item() + 0.5 * s.item(), rel=1e-6)
+    total0, a0, _ = td.loss_terms(est, ref, CFG["train"], None)       # no asr_lambda: STFT only
+    assert a0 is None and total0.item() == pytest.approx(td.mrstft_loss(est, ref, CFG["train"]).item())
+
+
+def test_loss_terms_is_float32_under_autocast():
+    est, ref = torch.randn(2, FS).bfloat16(), torch.randn(2, FS)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        total, _, _ = td.loss_terms(est, ref, dict(CFG["train"], asr_lambda=1.0), lambda e, r: (e.float() - r).pow(2).mean())
+    assert total.dtype == torch.float32
+
+
+def test_scaler_step_reports_a_skipped_overflow_and_keeps_weights():
+    p = torch.nn.Parameter(torch.ones(3))
+    opt = torch.optim.Adam([p], lr=0.1)
+    scaler = torch.amp.GradScaler("cpu", init_scale=4.0)
+    assert td.scaler_step(scaler, opt, (p * float("inf")).sum()) is True
+    assert torch.equal(p.detach(), torch.ones(3))
+    assert td.scaler_step(scaler, opt, (p * 2).sum()) is False
+    assert not torch.equal(p.detach(), torch.ones(3))
+
+
+class _HalfOut(torch.nn.Module):
+    """Stands in for Demucs under CUDA fp16 autocast: returns a low-precision, very quiet output."""
+    def forward(self, x):
+        return (x * 1e-4).to(torch.float16)
+
+
+def test_level_tied_rescales_in_float32():
+    # Catches: the gain rms(x)/rms(y) applied in float16 (here 1e4: fine) and the result left in
+    # float16, so the losses downstream would see half-precision audio.
+    y = td.LevelTied(_HalfOut())(0.03 * torch.randn(2, 1, 8000))
+    assert y.dtype == torch.float32
+
+
+def test_train_with_asr_section_logs_components_and_resumes(tiny):
+    tmp, cfg = tiny
+    cfg["train"].update(asr_lambda=0.1)
+    fake = lambda items: ["hello world"] * len(items)
+    asr_loss = lambda e, r: (e - r).pow(2).mean()
+    kw = dict(model_fn=tiny_model, asr=fake, device="cpu", asr_loss=asr_loss)
+    td.train(cfg, tmp / "data", max_epochs=1, **kw)
+    td.train(cfg, tmp / "data", max_epochs=2, **kw)
+    log = list(csv.DictReader(open(tmp / "log.csv")))
+    assert [r["epoch"] for r in log] == ["0", "1", "2"]
+    for r in log[1:]:
+        assert float(r["train_asr"]) > 0 and float(r["train_stft"]) > 0 and r["amp_skips"] == "0"
+        assert float(r["val_loss"]) == pytest.approx(float(r["val_asr"]) + 0.1 * float(r["val_stft"]), rel=1e-4)
+
+
+def test_train_subset_uses_n_utterances(tiny):
+    tmp, cfg = tiny
+    td.train(cfg, tmp / "data", max_epochs=1, model_fn=tiny_model, asr=lambda its: ["hello world"] * len(its),
+             device="cpu", train_subset=2)
+    assert list(csv.DictReader(open(tmp / "log.csv")))[1]["n_train"] == "2"

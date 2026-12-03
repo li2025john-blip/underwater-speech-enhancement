@@ -27,7 +27,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from src.metrics import corpus_wer  # noqa: E402
 
-LOG_FIELDS = ["epoch", "train_loss", "val_loss", "val_wer", "val_wer_n", "lr", "batch_size", "n_train", "seconds"]
+LOG_FIELDS = ["epoch", "train_loss", "val_loss", "val_wer", "val_wer_n", "lr", "batch_size", "n_train", "seconds",
+              "train_asr", "train_stft", "val_asr", "val_stft", "amp_skips"]   # last 5: P1a (blank for STFT only)
+
+
+def section_config(cfg, section):
+    """cfg with cfg["train"] = train merged with cfg[section] (e.g. train_asr); the input is not changed."""
+    if section == "train":
+        return cfg
+    import copy
+    out = copy.deepcopy(cfg)
+    out["train"] = {**out["train"], **out[section]}
+    return out
 
 
 # --- loss and crops --------------------------------------------------------------------------
@@ -47,6 +58,29 @@ def mrstft_loss(est, ref, tc, eps=1e-7):
         mag = torch.mean(torch.abs(torch.log(S_r.clamp_min(eps)) - torch.log(S_e.clamp_min(eps))))
         total = total + sc.mean() + mag
     return total
+
+
+def loss_terms(est, ref, tc, asr_loss=None):
+    """(total, L_ASR or None, L_STFT), all float32 and outside autocast.
+
+    total = L_ASR + asr_lambda * L_STFT when tc has asr_lambda (P1a), else L_STFT."""
+    with torch.autocast(est.device.type, enabled=False):
+        est, ref = est.float(), ref.float()
+        stft = mrstft_loss(est, ref, tc)
+        if tc.get("asr_lambda") is None:
+            return stft, None, stft
+        a = asr_loss(est, ref).float()
+        return a + tc["asr_lambda"] * stft, a, stft
+
+
+def scaler_step(scaler, opt, loss):
+    """Backward + optimizer step through a GradScaler; True if the step was skipped (inf/nan grads)."""
+    opt.zero_grad(set_to_none=True)
+    scaler.scale(loss).backward()
+    before = scaler.get_scale()
+    scaler.step(opt)
+    scaler.update()
+    return scaler.is_enabled() and scaler.get_scale() < before
 
 
 def crop_pair(rx, clean, n, rng):
@@ -118,9 +152,11 @@ class LevelTied(torch.nn.Module):
 
     def forward(self, x):
         y = self.inner(x)
-        rx = x.float().pow(2).mean(-1, keepdim=True).sqrt()
-        ry = y.float().pow(2).mean(-1, keepdim=True).sqrt()
-        return y * (rx / (ry + self.eps)).to(y.dtype)
+        with torch.autocast(y.device.type, enabled=False):       # float32: no fp16 under/overflow
+            y = y.float()
+            rx = x.float().pow(2).mean(-1, keepdim=True).sqrt()
+            ry = y.pow(2).mean(-1, keepdim=True).sqrt()
+            return y * (rx / (ry + self.eps))
 
 
 def pretrained_model(cfg):
@@ -148,8 +184,22 @@ def _save(obj, path):
     os.replace(tmp, path)
 
 
-def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None, device=None):
-    """Train (or resume) until max_epochs or the wall-clock stop_at (datetime). Returns best.pt path."""
+def asr_feature_loss(cfg, device):
+    """P1a L_ASR on the evaluator's own (shared) Whisper model, frozen."""
+    from src.asr import whisper_model
+    from src.asr_loss import WhisperFeatureLoss
+    tc = cfg["train"]
+    rms = 10 ** (cfg["clean_target"]["target_rms_dbfs"] / 20)
+    amp = getattr(torch, tc["amp_dtype"]) if device == "cuda" else None
+    return WhisperFeatureLoss(whisper_model(cfg), target_rms=rms, amp_dtype=amp)
+
+
+def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None, device=None,
+          asr_loss=None, train_subset=None):
+    """Train (or resume) until max_epochs or the wall-clock stop_at (datetime). Returns best.pt path.
+
+    asr_loss: callable(est, ref) for tc["asr_lambda"] runs (default: frozen Whisper features).
+    train_subset: use only N train utterances (seeded choice; pilots)."""
     tc, fs = cfg["train"], cfg["audio"]["fs"]
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     max_epochs = max_epochs or tc["max_epochs"]
@@ -160,6 +210,13 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"trainable parameters: {n_params:,} (full fine-tuning)", flush=True)
     opt = torch.optim.Adam(model.parameters(), lr=tc["lr"])
+    use_asr = tc.get("asr_lambda") is not None
+    if use_asr and asr_loss is None:
+        asr_loss = asr_feature_loss(cfg, device)
+    scaler = torch.amp.GradScaler(device, enabled=device == "cuda" and tc["amp_dtype"] == "float16")
+    if use_asr:
+        print(f"loss: L_ASR (frozen Whisper {cfg['whisper']['model']} encoder) + {tc['asr_lambda']} * L_STFT; "
+              f"amp {tc['amp_dtype']}, GradScaler {'on' if scaler.is_enabled() else 'off'}", flush=True)
 
     ck = Path(tc["checkpoints"])
     if not ck.is_absolute():
@@ -173,11 +230,16 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         opt.load_state_dict(state["opt"])
         start, best = state["epoch"] + 1, state["best_val"]
         best_wer, best_wer_n = state.get("best_wer", float("inf")), state.get("best_wer_n")
+        if "scaler" in state:
+            scaler.load_state_dict(state["scaler"])
         print(f"resumed from {ck / 'latest.pt'} at epoch {start} (best val {best:.4f})", flush=True)
     elif log.exists():
         log.unlink()                                  # fresh run: old log belongs to a deleted run
 
     train_items = load_split(cfg, data_root, "train")
+    if train_subset:
+        keep = np.random.default_rng(cfg["seed"]).permutation(len(train_items))[:train_subset]
+        train_items = [train_items[i] for i in sorted(keep)]
     val_items = load_split(cfg, data_root, "val")
     vb = val_batches(cfg, data_root, val_items)
     wsub = wer_subset(cfg, val_items)
@@ -193,12 +255,13 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         nonlocal asr
         model.eval()
         with torch.no_grad():
-            vl = []
+            sums, n_val = np.zeros(3), sum(len(x) for x, _ in vb)
             for x, y in vb:
                 with _autocast(device, tc):
                     est = model(x.to(device)[:, None])[:, 0]
-                vl.append(mrstft_loss(est, y.to(device), tc).item() * len(x))
-            val_loss = sum(vl) / sum(len(x) for x, _ in vb)
+                terms = loss_terms(est, y.to(device), tc, asr_loss)
+                sums += [0.0 if t is None else t.item() * len(x) for t in terms]
+            val_loss, val_asr, val_stft = sums / n_val
         val_wer = ""
         if epoch % tc["val_wer_every"] == 0:      # includes epoch 0
             if asr is None:
@@ -206,13 +269,14 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
                 asr = lambda its: transcribe([a for _, a in its], cfg)
             hyps = asr([(i, enhance_full(model, _f32(rx), device)) for i, _, rx, _ in wsub])
             val_wer = round(corpus_wer([t for _, t, _, _ in wsub], hyps), 6)
-        return round(val_loss, 6), val_wer
+        comps = {"val_asr": round(val_asr, 6), "val_stft": round(val_stft, 6)} if use_asr else {}
+        return round(val_loss, 6), val_wer, comps
 
-    def log_row(epoch, train_loss, val_loss, val_wer, t0):
+    def log_row(epoch, train_loss, val_loss, val_wer, t0, extra=None):
         row = {"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, "val_wer": val_wer,
                "val_wer_n": len(wsub) if val_wer != "" else "",
                "lr": tc["lr"], "batch_size": tc["batch_size"], "n_train": len(train_items),
-               "seconds": round(time.time() - t0, 1)}
+               "seconds": round(time.time() - t0, 1)} | (extra or {})
         new = not log.exists()
         with open(log, "a", newline="") as f:
             w = csv.DictWriter(f, fieldnames=LOG_FIELDS)
@@ -223,8 +287,8 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
 
     if start == 1:          # fresh run: epoch 0 = the initial (zero-shot) model, the fallback reference
         t0 = time.time()
-        vl0, vw0 = validate(0)
-        log_row(0, "", vl0, vw0, t0)
+        vl0, vw0, c0 = validate(0)
+        log_row(0, "", vl0, vw0, t0, c0)
         print(f"epoch 0 (initial model): val {vl0:.4f}  val WER {100 * vw0:.1f}%", flush=True)
 
     for epoch in range(start, max_epochs + 1):
@@ -237,25 +301,32 @@ def train(cfg, data_root, max_epochs=None, stop_at=None, model_fn=None, asr=None
         order = rng.permutation(len(train_items))
         items = [train_items[i] for i in order]
         crops = [tuple(_f32(a) for a in crop_pair(rx, c, n, rng)) for _, _, rx, c in items]
-        losses = []
+        losses, comps, skips = [], [], 0
         for x, y in _batches(items, crops, tc["batch_size"]):
             x, y = x.to(device), y.to(device)
             with _autocast(device, tc):
                 est = model(x[:, None])[:, 0]
-            loss = mrstft_loss(est, y, tc)
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            opt.step()
-            losses.append(loss.item())
-        val_loss, val_wer = validate(epoch)
-        log_row(epoch, round(float(np.mean(losses)), 6), val_loss, val_wer, t0)
+            loss, a, st = loss_terms(est, y, tc, asr_loss)
+            skipped = scaler_step(scaler, opt, loss)
+            skips += int(skipped)
+            if not skipped:                                    # an inf/nan loss would poison the mean
+                losses.append(loss.item())
+                comps.append((a.item() if a is not None else 0.0, st.item()))
+        val_loss, val_wer, vcomp = validate(epoch)
+        extra = vcomp | ({"train_asr": round(float(np.mean([c[0] for c in comps])), 6),
+                          "train_stft": round(float(np.mean([c[1] for c in comps])), 6),
+                          "amp_skips": skips} if use_asr else {})
+        if skips:
+            print(f"  GradScaler skipped {skips} step(s) (inf/nan gradients) in epoch {epoch}", flush=True)
+        log_row(epoch, round(float(np.mean(losses)), 6), val_loss, val_wer, t0, extra)
         improved = val_loss < best
         best = min(best, val_loss)
         improved_wer = val_wer != "" and val_wer < best_wer
         if improved_wer:
             best_wer = val_wer
         state = {"model": base.state_dict(), "opt": opt.state_dict(), "epoch": epoch, "best_val": best,
-                 "best_wer": best_wer, "best_wer_n": best_wer_n, "n_params": n_params}
+                 "best_wer": best_wer, "best_wer_n": best_wer_n, "n_params": n_params,
+                 "scaler": scaler.state_dict(), "train_cfg": tc}
         _save(state, ck / "latest.pt")
         if improved:
             _save(state, ck / "best.pt")
@@ -288,7 +359,8 @@ def plot_curves(log_path, fig_path, references=None):
     if tr:
         a.plot(*zip(*tr), color="#2a78d6", lw=2, label="train")
     a.plot(ep, [float(r["val_loss"]) for r in rows], color="#eb6834", lw=2, label="val (fixed crops; epoch 0 = zero-shot)")
-    a.set_title("MR-STFT magnitude loss", fontsize=9.5, loc="left")
+    asr_run = any(r.get("val_asr", "") not in ("", None) for r in rows)
+    a.set_title("L_ASR + λ·L_STFT (total)" if asr_run else "MR-STFT magnitude loss", fontsize=9.5, loc="left")
     a.legend(frameon=False, fontsize=8)
     w = [(int(r["epoch"]), 100 * float(r["val_wer"])) for r in rows if r["val_wer"] != ""]
     if w:
@@ -323,15 +395,30 @@ def main():
     ap.add_argument("--stop-at", default=None, help="local wall-clock HH:MM: no new epoch after this")
     ap.add_argument("--max-epochs", type=int, default=None)
     ap.add_argument("--batch-size", type=int, default=None, help="override train.batch_size")
+    ap.add_argument("--section", default="train", help="config section merged over train (e.g. train_asr)")
+    ap.add_argument("--asr-lambda", type=float, default=None, help="override asr_lambda (P1a pilots)")
+    ap.add_argument("--train-subset", type=int, default=None, help="use N train utterances (pilots)")
+    ap.add_argument("--val-wer-n", type=int, default=None)
+    ap.add_argument("--val-wer-every", type=int, default=None)
+    ap.add_argument("--run-dir", default=None,
+                    help="override checkpoints/log/curves: <run-dir>/ for checkpoints, results/train_log_<name>.csv")
     a = ap.parse_args()
-    cfg = yaml.safe_load(open(a.config))
-    if a.batch_size:
-        cfg["train"]["batch_size"] = a.batch_size
+    cfg = section_config(yaml.safe_load(open(a.config)), a.section)
+    tc = cfg["train"]
+    for key, v in (("batch_size", a.batch_size), ("asr_lambda", a.asr_lambda),
+                   ("val_wer_n", a.val_wer_n), ("val_wer_every", a.val_wer_every)):
+        if v is not None:
+            tc[key] = v
+    if a.run_dir:
+        name = Path(a.run_dir).name
+        tc.update(checkpoints=a.run_dir, log=f"results/train_log_{name}.csv",
+                  curves=f"results/train_curves_{name}.png")
     stop = None
     if a.stop_at:
         hh, mm = map(int, a.stop_at.split(":"))
         stop = dt.datetime.now().replace(hour=hh, minute=mm, second=0, microsecond=0)
-    train(cfg, Path(a.data or ROOT / cfg["paths"]["processed"]), a.max_epochs, stop)
+    print(f"config section {a.section}: {tc}", flush=True)
+    train(cfg, Path(a.data or ROOT / cfg["paths"]["processed"]), a.max_epochs, stop, train_subset=a.train_subset)
     plot_curves(ROOT / cfg["train"]["log"], ROOT / cfg["train"]["curves"], val_references())
 
 
