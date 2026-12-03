@@ -76,3 +76,12 @@ def test_feature_loss_grad_reaches_input_but_not_whisper(wmodel):
     assert est.grad is not None and torch.isfinite(est.grad).all() and est.grad.abs().sum() > 0
     assert all(not p.requires_grad and p.grad is None for p in wmodel.parameters())
     assert not wmodel.training
+
+
+def test_feature_gap_is_zero_for_a_full_30s_crop_and_small_but_nonzero_for_4s(wmodel):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import asr_feature_gap as g
+    full = g.feature_gap(wmodel, _speechlike(30 * FS))
+    assert full["rel_l2"] < 1e-4 and full["cos"] > 0.9999
+    short = g.feature_gap(wmodel, _speechlike(4 * FS))
+    assert 0 < short["rel_l2"] < 2 and set(short) >= {"rel_l2", "cos", "tokens"} and short["tokens"] == 200

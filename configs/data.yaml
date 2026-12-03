@@ -162,7 +162,8 @@ train_asr:                  # P1a (final report): ASR-aware loss, merged over `t
   lr: 1.0e-5
   amp_dtype: float16        # T4 (Turing) has no fast bfloat16: fp16 autocast + GradScaler (approved 2026-12-02);
                             # level tie, RMS normalizations, log-mel and losses in float32 outside autocast
-  batch_size: 16            # provisional; measured on the T4 before the pilots
+  batch_size: 32            # T4 measured (4 s crops, dns64 + Whisper loss, fp16): 8 -> 3.0 GiB 34 crops/s, 16 -> 4.9 GiB 38,
+                            # 24 -> 6.5 GiB 41, 32 -> 8.1 GiB 42 (plateau). 32 leaves headroom for val-WER decoding.
   checkpoints: checkpoints/demucs_asr
   log: results/train_log_demucs_asr.csv
   curves: results/train_curves_demucs_asr.png
