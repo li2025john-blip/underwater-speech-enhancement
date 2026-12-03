@@ -262,3 +262,11 @@ whisper_lora_2k:            # P2a control (user 2026-12-03): identical settings 
   expected_excluded: 1      # the original split's one align_fail example
   eval_every: 124           # = 1 epoch (1999 // 16 steps); measurement cadence only, training is unchanged
   checkpoints: checkpoints/whisper_lora_2k
+
+whisper_lora_enc_2k:        # P2a control (user 2026-12-03): whisper_lora_2k with LoRA in the ENCODER ONLY
+  # (no decoder adapters, so no text-side adaptation); merged over whisper_lora
+  data_root: data/processed
+  expected_excluded: 1
+  eval_every: 124
+  parts: [encoder]
+  checkpoints: checkpoints/whisper_lora_enc_2k
