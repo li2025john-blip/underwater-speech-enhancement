@@ -26,14 +26,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from make_manifest import FIELDS, read_subset  # noqa: E402
 
 
-def plan_batches(pool, used, seed, stream, batch_size, target):
-    """pool: rows in duration bounds (sorted by id). Returns rows not in `used` with a 'batch' key."""
+def plan_batches(pool, used, seed, stream, batch_size, target, exclude=()):
+    """pool: rows in duration bounds (sorted by id). Returns rows not in `used` with a 'batch' key.
+
+    `exclude` ids are dropped AFTER the shuffle and batching, so excluding one never moves any
+    other utterance to a different batch (its batch is just one smaller)."""
     unused = [r for r in pool if r["id"] not in used]
     order = np.random.default_rng([seed, stream]).permutation(len(unused))[:target]
     out = []
     for b, start in enumerate(range(0, len(order), batch_size), start=1):
         rows = sorted((unused[i] for i in order[start:start + batch_size]), key=lambda r: r["id"])
-        out += [{**r, "batch": b} for r in rows]
+        out += [{**r, "batch": b} for r in rows if r["id"] not in set(exclude)]
     return out
 
 
@@ -58,7 +61,7 @@ def main():
         rows = read_subset(ROOT / cfg["paths"]["librispeech"] / cfg["splits"]["train"]["subset"])
         pool = [r for r in rows if lo <= r["duration"] <= hi]
         extra = plan_batches(pool, {r["id"] for r in train}, cfg["seed"], ex["stream"],
-                             ex["batch_size"], ex["target"])
+                             ex["batch_size"], ex["target"], ex.get("exclude_ids", ()))
         with open(extra_csv, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=FIELDS + ["batch"])
             w.writeheader()
