@@ -3,3 +3,5 @@ baseline fine-tune (STFT loss),demucs_ft_wer,test_seen,0.9006,0.586,0.322,0.1019
 baseline fine-tune (STFT loss),demucs_ft_wer,test_unseen,0.7716,0.456,0.2276,0.0759
 + ASR loss,demucs_asr,test_seen,0.718,0.435,0.2508,0.0889
 + ASR loss,demucs_asr,test_unseen,0.6078,0.3204,0.1745,0.0696
++ noise FiLM,demucs_film_noise,test_seen,0.6888,0.4217,0.2383,0.0892
++ noise FiLM,demucs_film_noise,test_unseen,0.6457,0.3223,0.1627,0.0715

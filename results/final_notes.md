@@ -144,3 +144,103 @@ results freeze 2026-12-04 11:45 PT.
   −4.7 dB), `328-129766-0070` (blue_1, −4.5 dB), `4214-7146-0019` (purple_4, −4.2 dB),
   `6925-80680-0053` (blue_3, −4.2 dB); all corr peak 0.13–0.15, at the bottom of the SNR range.
   (The original 2000 train examples contain 1 flagged example, as before.)
+
+## P1b — Noise-gap FiLM conditioning (`demucs_film_noise`), AWS
+
+### What ran
+- **Model:** dns64 with FiLM after each of its 5 encoder layers (`src/film.py`).
+  - FiLM: `h' = γ(z) ⊙ h + β(z)` per channel. `z` is a 64-d embedding of the example's saved `_gap`
+    (hydrophone 0, 3040 samples = 190 ms), from a 3-layer strided 1-D CNN, mean-pooled.
+  - γ/β are linear layers initialized to γ = 1, β = 0. Checked: the output at initialization
+    equals dns64 exactly (max difference 0.0), and epoch 0 val WER is 57.9%, the same as zero-shot.
+  - **Extra parameters: 348,576** (33,882,145 trainable in total).
+  - The gap is divided by the same `floor + std(input)` Demucs uses on its input, so `z` sees the
+    noise level *relative to* the received signal. This was my design choice.
+- **Training:** the P1a configuration (`train_film_noise` merges `train_asr`).
+  - Loss `L_ASR + 0.1·L_STFT`, level tie, init dns64, full fine-tuning, fp16 + GradScaler, batch
+    32, 4 s crops, the original 2000 train utterances, hydrophone 0.
+  - **Deviation:** the new parameters (noise encoder, γ/β) use lr 1e-4 (`film_lr`). The dns64
+    parameters stay at 1e-5 as in P1a; at 1e-5 the new parameters, which start from zero, would
+    barely move. The log's `lr` column shows only the Demucs lr.
+- **Time budget = P1a's** (user instruction): the same 193 min `--stop-at` window as the P1a full
+  run (tmux `demucs_film_noise`, 2026-12-03 19:19–22:34 UTC). It ran 110 epochs (P1a: 112).
+- **Pilot:** 12 min, 500 train utterances, val WER on n=50 (`train_log_demucs_film_noise_pilot.csv`).
+  - The loss fell, memory fit (10 GB of 16), and the level was stable.
+  - Val WER reached 30.5% on n=50; `film_dev` rose 0 → 0.015.
+- **Checkpoint:** `best_wer.pt` = **epoch 72, val WER 30.9%** (n=200).
+  - Epochs 98 and 106 tie at 30.9%; the first is kept.
+  - P1a: 31.1%. Raw: 36.0%.
+- **GradScaler:** 7 skipped steps in total.
+- **GPU time:** about 4.0 h of the 4 h budget (pilot, full run, scoring of both variants).
+
+### Is the gap used? (`film_dev` = mean |γ−1| + |β| on val)
+It grows steadily but stays small:
+- 0.009 (epoch 2), 0.023 (epoch 10), 0.056 (epoch 70), 0.063 (epoch 110).
+- That is about 6% modulation of the encoder activations.
+
+### Test results (families combined; WER %, 95% CI)
+
+| split | SNR | raw | demucs_asr | **demucs_film_noise** | mismatched gap |
+|---|---|---|---|---|---|
+| test_seen | 0 | 74.0 | 71.8 | **68.9** [65.5, 72.3] | 69.4 |
+| test_seen | 5 | 45.5 | 43.5 | **42.2** [38.9, 45.3] | 43.7 |
+| test_seen | 10 | 24.0 | 25.1 | **23.8** [21.0, 26.6] | 24.5 |
+| test_seen | 20 | 9.3 | 8.9 | 8.9 [7.5, 10.4] | 9.9 |
+| test_unseen | 0 | 72.2 | **60.8** | 64.6 [56.2, 75.3] | 64.5 |
+| test_unseen | 5 | 34.1 | 32.0 | 32.2 [29.4, 35.4] | 31.0 |
+| test_unseen | 10 | 17.5 | 17.5 | **16.3** [14.2, 18.4] | 16.8 |
+| test_unseen | 20 | 7.4 | 7.0 | 7.2 [6.0, 8.5] | 7.5 |
+
+Paired differences, WER points [95% CI]:
+
+| split | SNR | film − raw | film − demucs_asr | mismatch − film |
+|---|---|---|---|---|
+| test_seen | 0 | **−5.2** [−7.7, −2.6] | **−2.9** [−5.5, −0.6] | +0.5 [−1.3, +2.3] |
+| test_seen | 5 | **−3.4** [−6.0, −0.8] | −1.3 [−3.5, +1.0] | +1.5 [−0.1, +3.1] |
+| test_seen | 10 | −0.1 [−1.9, +1.7] | −1.2 [−2.6, +0.2] | +0.7 [−0.9, +2.3] |
+| test_seen | 20 | −0.4 [−1.2, +0.5] | +0.0 [−0.5, +0.5] | **+1.0** [+0.4, +1.5] |
+| test_unseen | 0 | −7.6 [−22.3, +7.1] | +3.8 [−1.3, +12.5] | −0.1 [−11.0, +10.2] |
+| test_unseen | 5 | −1.8 [−3.8, +0.2] | +0.2 [−1.4, +1.8] | −1.2 [−2.3, −0.0] |
+| test_unseen | 10 | −1.2 [−2.8, +0.4] | **−1.2** [−2.6, −0.1] | +0.6 [−0.2, +1.3] |
+| test_unseen | 20 | −0.2 [−0.8, +0.4] | +0.2 [−0.2, +0.6] | +0.4 [+0.0, +0.8] |
+
+Against `demucs_ft_wer`, `demucs_film_noise` is lower at all 8 points (−0.4 to −21.2), significant
+at 7 (`compare_demucs_ft_wer_vs_demucs_film_noise.csv`).
+
+- **First significant gain over raw:** test_seen at 0 dB (−5.2) and 5 dB (−3.4).
+  - No other point is significant.
+  - The test_unseen 0 dB interval is very wide (a few raw hallucinations, as in P1a).
+- **Against `demucs_asr` (the previous ablation step):** small and mixed.
+  - Better at 0 dB seen (−2.9) and 10 dB unseen (−1.2), both significant.
+  - Worse but not significant at 0 dB unseen (+3.8).
+  - On val the two are tied (30.9% vs 31.1%).
+- **Mismatched-probe control:** swapping in another utterance's gap costs only 0–1.5 points.
+  - Matched is better at 6 of 8 points, but significantly so only at 20 dB, and marginally:
+    seen +1.0, unseen +0.4 with a lower bound of 0.0.
+  - At unseen 5 dB the mismatched gap is slightly better.
+  - **So most of P1b's difference from `demucs_asr` does not depend on the gap's content.**
+    The model uses the gap only weakly, consistent with the small `film_dev`.
+  - The rest of the difference likely comes from the other changes in this run: a different
+    training trajectory, the 348k extra parameters at 10× lr (the γ/β biases are an
+    *unconditional* per-channel affine), and noisy val-WER selection.
+- **What the control measures:** donors are drawn from a different utterance anywhere in the split
+  (`mismatch_seed` 2311, `donors.csv`). A donor gap therefore changes both the noise-level cue and
+  the noise shape; this control cannot separate the two.
+
+### Caveats, surprises
+- **Val WER is spiky** (`train_curves_demucs_film_noise.png`). Epochs 12, 30, 68 and 110 jump to
+  about 37% while the val loss falls smoothly; most likely a few utterances fall into Whisper
+  repetition loops. Selecting by val WER on 200 utterances therefore carries about ±1 point of
+  noise, which is the same size as the P1a vs P1b difference.
+- **Not converged** at the time budget: val loss was still falling at epoch 110, as in P1a.
+- **Gap normalization:** training divides the gap by the std of the 4 s crop, while inference
+  divides by the std of the whole utterance. This is the same kind of mismatch Demucs's own input
+  normalization has.
+- **Code review** (fresh reviewer, before the full run): no critical findings. The Important
+  finding was that `film_dev` was small in the pilot; I kept it as a monitored risk rather than
+  retuning. Deferred minors:
+  - the log `lr` column omits `film_lr`;
+  - the crop-std vs utterance-std gap normalization above;
+  - the mismatch control conflates level and shape;
+  - one GPU sync per forward for `film_dev`;
+  - `--stop-at` is HH:MM on the same day.
