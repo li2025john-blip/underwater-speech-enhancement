@@ -118,7 +118,9 @@ def align_and_crop(rx, chirp, n_clean, cfg):
 
     rx: (N, M) received audio at audio.fs. Speech starts at lag + chirp + gap. Returns
     {"rx": (n_clean, M), "gap": noise-only (n, M) segment between the chirp's multipath tail
-    (alignment.gap_guard_s) and speech start, "lag", "speech_start", "corr_peak",
+    (alignment.gap_guard_s) and speech start, "chirp": received chirp plus its multipath tail
+    (n_chirp + gap_guard samples from the detected lag, (n, M); ends where "gap" starts),
+    "lag", "speech_start", "corr_peak",
     "fail" (peak < alignment.min_corr_peak), "truncated" (crop ran past the end; zero-padded)}.
     """
     fs, a, c = cfg["audio"]["fs"], cfg["alignment"], cfg["chirp"]
@@ -130,8 +132,9 @@ def align_and_crop(rx, chirp, n_clean, cfg):
     truncated = len(seg) < n_clean
     if truncated:
         seg = np.concatenate([seg, np.zeros((n_clean - len(seg), rx.shape[1]), dtype=rx.dtype)])
-    gap = rx[lag + n_chirp + int(round(a["gap_guard_s"] * fs)): s0]
-    return {"rx": seg, "gap": gap, "lag": lag, "speech_start": s0, "corr_peak": peak,
+    g0 = lag + n_chirp + int(round(a["gap_guard_s"] * fs))
+    gap = rx[g0: s0]
+    return {"rx": seg, "gap": gap, "chirp": rx[lag: g0], "lag": lag, "speech_start": s0, "corr_peak": peak,
             "fail": bool(peak < a["min_corr_peak"]), "truncated": bool(truncated)}
 
 

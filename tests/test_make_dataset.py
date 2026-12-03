@@ -81,6 +81,10 @@ def test_files_and_metadata(generated):
         rx, fs = sf.read(d / m["rx_path"])
         clean, fs_c = sf.read(d / m["clean_path"])
         gap, _ = sf.read(d / m["gap_path"])
+        chirp, _ = sf.read(d / m["chirp_path"])
+        n_chirp = round(CFG["chirp"]["duration_s"] * 16000) + round(CFG["alignment"]["gap_guard_s"] * 16000)
+        assert chirp.shape == (n_chirp, 4) and m["chirp_clipped"] == "False"
+        assert float(m["chirp_peak"]) == pytest.approx(np.max(np.abs(chirp)), abs=1e-4)
         assert sf.info(d / m["rx_path"]).subtype == "PCM_16" and fs == fs_c == 16000
         assert rx.shape == (len(clean), 4) and gap.ndim == 2 and gap.shape[1] == 4
         assert m["hydrophones"] == "0;1;2;3"
@@ -95,7 +99,7 @@ def test_resume_writes_only_missing_snrs(generated):
     d = generated / "test_seen"
     meta = read_meta(d)
     lost = meta[2]                                              # simulate a crash: drop one id
-    for k in ("rx_path", "gap_path"):
+    for k in ("rx_path", "gap_path", "chirp_path"):
         (d / lost[k]).unlink()
     with open(d / "metadata.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(meta[0]))
@@ -182,7 +186,7 @@ def test_writer_error_stops_without_computing_the_rest(tmp_path, monkeypatch):
 
     def failing(path, x, cfg):
         calls["n"] += 1
-        if calls["n"] > 3:                  # first example's 3 files, then "disk full"
+        if calls["n"] > 4:                  # first example's 4 files (clean, rx, gap, chirp), then "disk full"
             raise OSError("disk full")
         real(path, x, cfg)
     monkeypatch.setattr(make_dataset, "_write_flac", failing)

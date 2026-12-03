@@ -85,6 +85,15 @@ def test_gap_segment_after_guard():
     np.testing.assert_array_equal(out["gap"], rx[5 + 8000 + 960: 5 + 12000])
 
 
+def test_chirp_segment_from_lag_through_guard_tiles_with_gap():
+    # P0: saved chirp = rx[lag : lag + 8000 + 960], all channels; it ends where the gap starts
+    rx = np.arange(40000, dtype=float)[:, None] * np.ones((1, 2))
+    rx[5:5 + 8000, :] += CHIRP[:, None] * 1e6
+    out = align_and_crop(rx, CHIRP, 1000, CFG)
+    np.testing.assert_array_equal(out["chirp"], rx[5: 5 + 8000 + 960])
+    np.testing.assert_array_equal(np.concatenate([out["chirp"], out["gap"]]), rx[5: out["speech_start"]])
+
+
 def test_failure_flag_below_threshold():
     rx = np.random.default_rng(2).standard_normal((40000, 2))
     out = align_and_crop(rx, CHIRP, 16000, CFG)

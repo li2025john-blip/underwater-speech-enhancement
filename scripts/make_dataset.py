@@ -6,6 +6,8 @@ Per example: clean target (3) -> chirp + gap (4) -> SSB up (5) -> replay + noise
 SSB down (7) -> chirp alignment + crop (8) -> save (9):
   {id}_rx.flac    M-channel received audio, cropped to the clean target
   {id}_gap.flac   M-channel noise-only segment (between chirp tail and speech; Wiener baseline)
+  {id}_chirp.flac M-channel received chirp + multipath tail (chirp + alignment.gap_guard_s from the
+                  detected lag; ends where _gap starts), same rx_gain as _rx/_gap
   {utt}_clean.flac  clean target (one per utterance; the test SNR grid shares it)
   metadata.csv    one row per example (seed and every random choice recorded)
 
@@ -36,7 +38,9 @@ FIELDS = ["id", "utt_id", "split", "transcript", "speaker", "duration_s", "rx_pa
           "snr_measured_db", "speech_power", "noise_power", "noise_alpha", "align_lag",
           "speech_start", "corr_peak", "align_fail", "truncated", "align_residual_samples",
           "snr_audio_db", "rx_gain", "seed",
-          "uwa_channels_version", "elapsed_s"]
+          "uwa_channels_version", "elapsed_s",
+          # P0 (final report): appended last so the original columns keep their positions
+          "chirp_path", "chirp_peak", "chirp_clipped"]
 
 
 def example_id(utt_id, snr):
@@ -99,7 +103,10 @@ def _make_utterance(job):
         mix = mix_at_snr(sim, sim["meta"]["snr_random_db"] if snr is None else snr, cfg)
         m = mix["meta"]
         al = align_and_crop(mix["r16"], chirp, len(clean), cfg)
+        # gain from rx + gap only (as before P0), so saving the chirp cannot change _rx/_gap
         gain = pcm16_gain(np.concatenate([al["rx"], al["gap"]]), cfg["audio"]["max_peak"])
+        chirp_rx = gain * al["chirp"]
+        chirp_peak = float(np.max(np.abs(chirp_rx))) if chirp_rx.size else 0.0
         eid = example_id(row["id"], snr)
         meta = {
             **{k: m[k] for k in ("family", "channel", "noise_file", "hydrophones", "start", "start_s",
@@ -114,8 +121,11 @@ def _make_utterance(job):
             "uwa_channels_version": version,
             # channel simulation is shared by the utterance's examples: charge it evenly
             "elapsed_s": round(t_sim / len(snrs) + time.time() - t1, 3),
+            "chirp_path": f"{eid}_chirp.flac", "chirp_peak": round(chirp_peak, 6),
+            # PCM_16 would clip it (soundfile clips silently); flagged, never rescaled separately
+            "chirp_clipped": bool(chirp_peak >= 1.0),
         }
-        out.append((meta, clean, gain * al["rx"], gain * al["gap"]))
+        out.append((meta, clean, gain * al["rx"], gain * al["gap"], chirp_rx))
     return out
 
 
@@ -195,19 +205,22 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
     dropped = repair_metadata(meta_path) if meta_path.exists() else None
     if dropped:   # its FLACs were written (atomically) before the row: regenerating may replace them
         utt = dropped.split("_snr", 1)[0]
-        recorded.update((f"{dropped}_rx.flac", f"{dropped}_gap.flac", f"{utt}_clean.flac"))
+        recorded.update((f"{dropped}_rx.flac", f"{dropped}_gap.flac", f"{dropped}_chirp.flac",
+                         f"{utt}_clean.flac"))
     if meta_path.exists():
         with open(meta_path, newline="") as f:
             for m in csv.DictReader(f):
                 done.add(m["id"])
                 recorded.update((m["rx_path"], m["gap_path"], m["clean_path"]))
+                if m.get("chirp_path"):
+                    recorded.add(m["chirp_path"])
     todo = []
     for r, snrs in jobs:
         missing = [x for x in snrs if example_id(r["id"], x) not in done]
         if missing:
             todo.append((split, r, missing))
     for _, r, snrs in todo:   # refuse before computing anything
-        names = [f"{example_id(r['id'], x)}_{kind}.flac" for x in snrs for kind in ("rx", "gap")]
+        names = [f"{example_id(r['id'], x)}_{kind}.flac" for x in snrs for kind in ("rx", "gap", "chirp")]
         for name in names + [f"{r['id']}_clean.flac"]:
             if (out / name).exists() and name not in recorded:
                 raise FileExistsError(f"{out / name} exists but is not in metadata.csv; "
@@ -233,15 +246,17 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
         try:
             n = 0
             for examples in results:
-                for meta, clean, rx, gap in examples:
+                for meta, clean, rx, gap, chirp_rx in examples:
                     n += 1
                     if meta["clean_path"] not in recorded:
                         _write_flac(out / meta["clean_path"], clean, cfg)
                     _write_flac(out / meta["rx_path"], rx, cfg)
                     _write_flac(out / meta["gap_path"], gap, cfg)
+                    _write_flac(out / meta["chirp_path"], chirp_rx, cfg)
                     w.writerow(meta)
                     fmeta.flush()
-                    recorded.update((meta["rx_path"], meta["gap_path"], meta["clean_path"]))
+                    recorded.update((meta["rx_path"], meta["gap_path"], meta["clean_path"],
+                                     meta["chirp_path"]))
                     print(f"[{split} {n}] {meta['id']} {meta['channel']} snr {meta['snr_requested_db']:.1f} "
                           f"peak {meta['corr_peak']:.3f} resid {meta['align_residual_samples']} "
                           f"{'FAIL ' if meta['align_fail'] else ''}{meta['elapsed_s']:.1f}s", flush=True)
