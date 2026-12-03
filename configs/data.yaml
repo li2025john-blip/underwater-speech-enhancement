@@ -192,3 +192,10 @@ inventory:
 
 generation:
   workers: 6                # parallel example workers (~0.8 GB RAM each with chunked replay)
+
+extra_train:                # P0+ (final report): scripts/extend_train_manifest.py, laptop
+  # pool = train-clean-100 utts in utterances bounds not in the original 2000 (5140 on 2026-12-02);
+  # shuffled with default_rng([seed, stream]), batches sorted by id, appended to manifests/train.csv
+  stream: 1001              # RNG stream key (distinct from make_manifest's split indices 0-2)
+  batch_size: 2000
+  target: 6000              # pool has 5140 -> batches 2000, 2000, 1140

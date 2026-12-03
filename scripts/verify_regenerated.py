@@ -10,6 +10,8 @@ For every example of the old split (read-only):
     differ, decoded samples are compared too so the report says whether the audio differs;
   - {id}_chirp.flac exists: PCM_16, audio.fs, (n_chirp + gap_guard) x M; chirp_clipped counted.
 --subset: the new split may hold only the first N examples of the old one (smoke tests).
+--allow-extra: the new split may hold more examples after the old ones (P0+ batches); those must
+  have their rx/gap/clean files and a valid chirp.
 Exits 1 on any mismatch (and prints every one), 0 otherwise.
 """
 import argparse
@@ -39,7 +41,7 @@ def read_meta(path):
         return r.fieldnames, list(r)
 
 
-def verify(old_dir, new_dir, cfg, subset=False):
+def verify(old_dir, new_dir, cfg, subset=False, allow_extra=False):
     """Returns (problems: list[str], stats: dict)."""
     problems = []
     old_fields, old = read_meta(old_dir / "metadata.csv")
@@ -47,23 +49,33 @@ def verify(old_dir, new_dir, cfg, subset=False):
     if new_fields[: len(old_fields)] != old_fields:
         problems.append(f"new metadata columns do not start with the old ones: {new_fields}")
     n = len(new) if subset else len(old)
-    if (subset and len(new) > len(old)) or (not subset and len(new) != len(old)):
+    if (subset and len(new) > len(old)) or (allow_extra and len(new) < len(old)) \
+            or (not subset and not allow_extra and len(new) != len(old)):
         problems.append(f"example count: old {len(old)}, new {len(new)}")
     n = min(n, len(new), len(old))
     fs = cfg["audio"]["fs"]
     n_chirp = round(cfg["chirp"]["duration_s"] * fs) + round(cfg["alignment"]["gap_guard_s"] * fs)
     M = cfg["channels"]["M"]
-    stats = {"examples": n, "files_identical": 0, "chirps": 0, "chirp_clipped": 0, "clean_checked": 0}
-    seen_clean = set()
-    for mo, mn in zip(old[:n], new[:n]):
-        eid = mo["id"]
-        diff = [k for k in old_fields if k != "elapsed_s" and mo[k] != mn.get(k)]
+    stats = {"examples": n, "files_identical": 0, "chirps": 0, "chirp_clipped": 0, "clean_checked": 0,
+             "extra": 0}
+    seen_clean, old_ids = set(), {m["id"] for m in old}
+    pairs = list(zip(old[:n], new[:n])) + ([(None, m) for m in new[n:]] if allow_extra else [])
+    for mo, mn in pairs:
+        if mo is None:                  # extra example: no original to compare, only completeness
+            stats["extra"] += 1
+            for name in (mn["rx_path"], mn["gap_path"], mn["clean_path"]):
+                if not (new_dir / name).is_file():
+                    problems.append(f"{mn['id']}: {name} missing in new split")
+            if mn["id"] in old_ids:
+                problems.append(f"{mn['id']}: extra row repeats an original id")
+        eid = mn["id"]
+        diff = [] if mo is None else [k for k in old_fields if k != "elapsed_s" and mo[k] != mn.get(k)]
         if diff:
             problems.append(f"{eid}: metadata differs in {diff}: "
                             + "; ".join(f"{k} {mo[k]!r} -> {mn.get(k)!r}" for k in diff[:5]))
             continue
-        files = [mo["rx_path"], mo["gap_path"]]
-        if mo["clean_path"] not in seen_clean:
+        files = [] if mo is None else [mo["rx_path"], mo["gap_path"]]
+        if mo is not None and mo["clean_path"] not in seen_clean:
             files.append(mo["clean_path"])
             seen_clean.add(mo["clean_path"])
             stats["clean_checked"] += 1
@@ -102,9 +114,10 @@ def main():
     ap.add_argument("--new", default=ROOT / "data/processed_v2")
     ap.add_argument("--config", default=ROOT / "configs/data.yaml")
     ap.add_argument("--subset", action="store_true")
+    ap.add_argument("--allow-extra", action="store_true")
     args = ap.parse_args()
     cfg = yaml.safe_load(open(args.config))
-    problems, stats = verify(Path(args.old) / args.split, Path(args.new) / args.split, cfg, args.subset)
+    problems, stats = verify(Path(args.old) / args.split, Path(args.new) / args.split, cfg, args.subset, args.allow_extra)
     for p in problems:
         print("MISMATCH", p)
     print(f"{args.split}: {stats} problems {len(problems)}")
