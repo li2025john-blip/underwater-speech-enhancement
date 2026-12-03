@@ -124,3 +124,12 @@ results freeze 2026-12-04 11:45 PT.
   audio files. AWS has only `demucs_ft_wer`'s cached transcripts, not its audio or its checkpoint.
   These live on the laptop.
 - **GPU time:** about 4.2 h of the 5 h budget (measurements, two pilots, full run, scoring).
+- **P0+ result (2026-12-03 02:11):** 5138 new training examples (11.55 h), all verified
+  (original 2000 still byte-identical; every new example has rx/gap/clean/chirp) and rsynced to
+  `aws:~/data/processed_v2/train/`. Train in `processed_v2` now: **7138 examples, 16.05 h**.
+  Chirps clipped: 0 / 7138; truncated: 0. Runs (P0+ only): blue_1 604, blue_2 577, blue_3 578,
+  purple_3 582, purple_4 571, purple_5 555, yellow_1 588, yellow_4 551, yellow_5 532.
+- **Alignment-flagged P0+ examples (exclude from training):** `198-126831-0046` (purple_4,
+  −4.7 dB), `328-129766-0070` (blue_1, −4.5 dB), `4214-7146-0019` (purple_4, −4.2 dB),
+  `6925-80680-0053` (blue_3, −4.2 dB); all corr peak 0.13–0.15, at the bottom of the SNR range.
+  (The original 2000 train examples contain 1 flagged example, as before.)
