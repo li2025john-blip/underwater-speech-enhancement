@@ -116,7 +116,7 @@ evaluation:                 # scripts/evaluate.py (CLAUDE.md Block 1); every met
   # fixed plot colour per method (reference categorical palette, slots 1-4 in order)
   method_colors: {raw: "#2a78d6", wiener: "#eb6834", demucs_zeroshot: "#1baf7a",
                   demucs_ft_wer: "#eda100", demucs_ft_loss: "#e87ba4",
-                  demucs_ft_run1: "#6250d6"}
+                  demucs_ft_run1: "#6250d6", demucs_asr: "#d63a3a"}
 
 baselines:                  # scripts/baselines.py (CLAUDE.md Block 2); outputs under evaluation.outputs
   hydrophone: 0             # single-channel input for every baseline
@@ -130,6 +130,7 @@ baselines:                  # scripts/baselines.py (CLAUDE.md Block 2); outputs 
     demucs_ft_wer: checkpoints/demucs_finetuned/best_wer.pt    # run 2, lowest val WER
     demucs_ft_loss: checkpoints/demucs_finetuned/best.pt       # run 2, lowest val loss
     demucs_ft_run1: checkpoints/demucs_ft_run1/best.pt         # run 1 (lr 1e-4, diverged), epoch 10
+    demucs_asr: checkpoints/demucs_asr/best_wer.pt             # P1a full run, lowest val WER (all 200)
 
 train:                      # scripts/train_demucs.py (CLAUDE.md Block 3): full fine-tuning of dns64
   # methods: demucs_ft_wer (best_wer.pt, lowest val WER), demucs_ft_loss (best.pt, lowest val loss)

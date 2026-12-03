@@ -124,7 +124,7 @@ def test_demucs_zeroshot_keeps_length_for_odd_sizes(tmp_path):
 
 
 @needs_dns64
-@pytest.mark.parametrize("method", ["demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1"])
+@pytest.mark.parametrize("method", ["demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr"])
 def test_demucs_finetuned_loads_the_checkpoint(tmp_path, method):
     # Catches: falling back to the released weights instead of train.checkpoints/best.pt. A dns64
     # whose last decoder layer is zeroed outputs silence; the released model does not.

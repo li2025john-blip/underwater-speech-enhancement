@@ -7,6 +7,7 @@ same length as the example), then score with scripts/evaluate.py.
   demucs_ft_wer    fine-tuned dns64, run 2 best_wer.pt (lowest val WER)      } checkpoint paths in
   demucs_ft_loss   fine-tuned dns64, run 2 best.pt (lowest val loss)         } baselines.finetuned;
   demucs_ft_run1   fine-tuned dns64, run 1 (lr 1e-4, diverged) epoch-10 best.pt } all run level-tied
+  demucs_asr       P1a: dns64 fine-tuned with L_ASR + lambda * L_STFT, best_wer.pt     }
 
 Resumable: existing outputs are kept unless --force.
 
@@ -27,8 +28,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 from src.enhance import peak_guard, wiener_filter  # noqa: E402
 
-METHODS = ["raw", "wiener", "demucs_zeroshot", "demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1"]
-FINETUNED = ("demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1")
+METHODS = ["raw", "wiener", "demucs_zeroshot", "demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr"]
+FINETUNED = ("demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr")
 _DEMUCS = {}
 
 
