@@ -5,6 +5,82 @@ normalizer, corpus WER, 1000 paired utterance resamples, 95% intervals). Test se
 for final scoring. Schedule: start 2026-12-02 19:45 PT; training cutoff 2026-12-04 07:45 PT;
 results freeze 2026-12-04 11:45 PT.
 
+## Key findings (written 2026-12-04 14:30 UTC, after all scoring; tables in `final_table.md`, `ablation_table.md`)
+
+All numbers are test WER in % (families combined) at 0 / 5 / 10 / 20 dB, or paired differences in points (* = 95% CI excludes 0).
+"Seen" is test_seen (training families, last 30% of each run); "unseen" is test_unseen (the held-out black family).
+
+1. **Using the array is the largest single gain.**
+   - Classical delay-and-sum (lag + per-250 ms carrier-phase alignment, mean of 4 hydrophones) into plain Whisper
+     improves on raw hydrophone 0 by −13.0 (seen) and −27.1 (unseen) points at 0 dB.
+   - Recognizer adaptation on raw h0 (`whisper_lora_2k`) gives −9.8 / −19.0 at 0 dB.
+   - The two stack: `delay_and_sum → whisper_lora_enc_das_2k` reaches 50.6 / 28.5 / 15.7 / 7.7 (seen) and
+     38.0 / 19.8 / 10.7 / 5.7 (unseen). These are 3-seed means; seed SDs are ≤ 1.8.
+2. **Best system on the held-out family: `demucs_m4_aligned → whisper_lora_cascade_m4a_2k`.**
+   - The hydrophones are aligned per utterance onto h0 (integer lag + one complex phase), enhanced by the 4-channel
+     fine-tuned Demucs, and recognized by an encoder + decoder LoRA trained on that enhancer's own output.
+   - 3-seed means: 48.4 / 26.9 / 14.6 / 7.8 (seen) and **33.4 / 17.7 / 9.7 / 5.4 (unseen)**.
+   - vs `delay_and_sum → enc_das_2k`, seed by seed: **−4.6 / −2.1 at unseen 0 / 5 dB, significant on every seed**.
+     On seen it averages −2.2 / −1.6 / −1.0 at 0 / 5 / 10 dB, significant on 2 of 12 seed × point cells.
+   - It is never significantly worse at any seed or SNR.
+   - With matched adapter types (`delay_and_sum → whisper_lora_das_2k`, encoder + decoder, seed 230) the gap is
+     −3.2* / −1.4* at unseen 0 / 5 dB.
+3. **Retraining the recognizer on the enhancer's output matters.**
+   - The same aligned enhancer with the raw-trained adapter (`demucs_m4_aligned → whisper_lora_2k`) is worse than
+     the cascade-trained one: significant at seen 0 / 10 and unseen 0 / 5 dB (−5.5 to −2.3).
+   - The LoRA adapters do not hurt clean speech: 3.9–4.6% against 4.3% for plain Whisper, none significant.
+4. **Learned array front ends inside Whisper do not beat classical delay-and-sum feeding an adapter on the held-out family.**
+   - `whisper_lora_array_2k` (attention over the 4 log-mels, residual on h0) is worse on all 3 seeds
+     (unseen 0 dB: +7.0 to +9.7*). It does use the extra hydrophones: its h0-copy control loses 7 of 8 points on every seed.
+   - Anchoring the residual on the delay-and-sum log-mel (`dasanchor`) is what closes the gap. dasanchor then **ties**
+     delay-and-sum → adapter on 3 seeds, and its hydrophone tokens are unused (das123 control: ≤ 0.6 points).
+   - `whisper_lora_array_v2_2k` (shared normalization, temporal context, gated selection) is the **best system on test_seen**:
+     44.4 / 24.7 / 13.1 / 8.3 (−5.0* vs DAS → enc_das, −3.9* vs the cascade at 0 dB).
+     **On test_unseen the gain vanishes.** Its hydrophone and front-end controls cost up to 8 points on seen and nothing on unseen.
+     The learned selection does not transfer to the held-out array (single seed).
+   - The learned complex beamformer (`whisper_lora_cbf_2k`) learns nothing beyond averaging: with the weights reset to 1/4
+     it is within 0.6 points everywhere. It ties DAS → adapter and is behind the cascade on unseen (+3.5* at 0 dB).
+   - Fusion (dasanchor + a demucs_m4_aligned token) uses the Demucs token (+2.6* at unseen 0 dB when it is removed).
+     It still trails the plain cascade on unseen (+3.0* at 0 dB). Feeding the enhancer's output directly works better
+     than adding it as one token next to a delay-and-sum anchor.
+5. **Multi-channel enhancement can fail silently on a new array.**
+   - `demucs_m4` (trained on the training families) collapses on the held-out array: 101 / 96 / 68 / 33% unseen.
+   - Cause: the black array's alternating polarity (h1 and h3 inverted) cancels in the first convolution's near-average.
+   - Per-utterance alignment repairs it (`demucs_m4_aligned` beats delay-and-sum at all unseen SNRs).
+   - The log-mel array front ends are polarity-invariant and do not fail this way.
+6. **Single-hydrophone enhancement gave little** (P1a/P1b).
+   - The ASR-aware loss beats the STFT-loss fine-tune (`demucs_asr` vs `demucs_ft_wer`).
+   - The best h0 enhancer is still worse than recognizer adaptation alone.
+   - Noise-gap FiLM conditioning is not used: matched and mismatched gaps score the same.
+
+### Caveats for the report
+- **Alignment designed after seeing test_unseen.** The `align_channels` step was introduced after observing
+  demucs_m4's failure on test_unseen. Every system that uses it carries this caveat:
+  `demucs_m4_aligned`, `cascade_m4a_2k` (and its seeds), `fusion_2k`, and `cbf_2k` (its input).
+  The fix is generic (one lag and one phase per channel; nothing fitted on test), but the choice to add it was not blind.
+- **Adapter types differ in the key comparison:** encoder + decoder (cascade) vs encoder-only (`enc_das_2k`).
+  - The matched delay-and-sum adapter (`das_2k`) is single-seed.
+  - On the same delay-and-sum input, the two adapter types are tied on test (−1.3 to +0.4, none significant).
+- **Single-seed models:**
+  - recognizers and front ends: `whisper_lora_das_2k`, `array_das_2k`, `array_v2_2k`, `fusion_2k`, `cbf_2k`,
+    `whisper_lora` (7133) and `whisper_lora_2k`;
+  - enhancers: all Demucs enhancers.
+  - Multi-seed (3 seeds): `enc_2k`, `array_2k`, `enc_das_2k`, `dasanchor`, `cascade_m4a_2k`.
+  - Cascade seed 230 was trained on the T4 and seeds 231/232 on the RTX 5060; their train losses match.
+- **Oracle selection bias:** `best_single_hydrophone` picks, per example, the hydrophone with the fewest errors against
+  the reference. It is an upper bound for hydrophone selection, not a deployable system.
+- **Model selection on val:** every checkpoint is `best_wer.pt`, chosen on the same 200 val utterances, so val numbers
+  are optimistic. The report figure's "best learned front end" (array_v2) was chosen by val WER, not test.
+- **One held-out family** (black); pink was never downloaded. "Unseen" means one array and one site.
+- **Many paired tests, no multiple-comparison correction.** Treat a single significant cell cautiously. The claims above
+  rest on patterns across SNRs and seeds.
+- **0 dB corpus WER is sensitive to a few hallucinated long hypotheses** (WER > 100% on single utterances), hence the
+  wide CIs at 0 dB (e.g. raw unseen [62.2, 85.2]).
+- **Nothing in the overnight queue needed a skipped "ask the user" item:**
+  - no data under `data/` was overwritten;
+  - the new folders are `data/scratch/aligned4` and `results/outputs/raw/val`;
+  - no training was started on AWS, and the instance was not modified.
+
 ## P0 / P0+ — data generation (laptop)
 
 ### P0: regenerated with chirps (`data/processed_v2/`)
@@ -632,6 +708,82 @@ One change from whisper_lora_enc_das_2k: encoder + decoder LoRA (whisper_lora_2k
   (train loss 0.187 against 0.342), with the same step-372 jump as AWS's cascade seed 230.
 - Fairness was exact and the reload reproduced exactly.
 
+### Item 4: whisper_lora_array_v2_2k (handed off 02:50)
+dasanchor + three front-end changes: shared normalization, ±5-frame Conv1d context, and gated softmax selection
+(gate initialized to 0, own lr 1e-2). Seed 230.
+
+| val WER (all 200) | evaluations 124 / 248 / 372 | best | h1–h3 → das copies | front end off |
+|---|---|---|---|---|
+| whisper_lora_array_v2_2k | 22.01 / 20.26 / 19.88 | **19.88** | 21.20 (+1.32) | 21.66 |
+| whisper_lora_array_dasanchor_2k (s230) | 25.17 / 20.61 / 20.88 | 20.61 | 20.74 (+0.13) | 21.85 |
+
+- **Gate:** 0.73 after training. In the pilot it reached 0.19 by step 31, while the selection weights stayed at 0.200 ± 0.001.
+- **Selection weights** (all val, h0..h3, das): 0.226 / 0.196 / 0.199 / 0.219 / 0.160. They vary little with SNR (full table in the README).
+- **v2 uses the hydrophones, and dasanchor does not.** Single-hydrophone replacements cost little or help (h1 → 19.29, h2 → 19.50, h3 → 20.53),
+  so the use is joint.
+- Shared normalization: Whisper's log-mel is absolute, so only the floor changes (see the design calls above).
+
+### Item 5: fusion branch → `whisper_lora_fusion_2k` (dasanchor's design + Demucs token)
+The user's rule: the improved design "works" only if (i) array_v2's best val WER ≤ 20.61 − 1.0, and (ii) h1–h3 → das copies raise it by ≥ 0.8.
+- (i) **fails:** 19.88 is 0.73 better, not 1.0.
+- (ii) **holds:** +1.32.
+- So the improved design was not applied to fusion. Decided automatically by `run_overnight_b.sh` (`logs/fusion_branch.json`).
+
+### Item 6 (replacement): whisper_lora_cbf_2k, a learned complex beamformer (handed off 03:40)
+Aligned 4 hydrophones → Whisper STFT → per-frame Transformer over 4 tokens (log-magnitude, cos/sin of the phase vs h0) → complex weights
+(1/4 at init) → Σ w_c X_c → Whisper's log-mel → encoder LoRA (enc_das_2k's recipe). Seed 230.
+
+| val WER (all 200) | best | notes |
+|---|---|---|
+| mean of aligned channels → plain small.en (= init) | 23.87 | delay_and_sum → plain: 25.36 |
+| **whisper_lora_cbf_2k** | **20.74** | evaluations 21.96 / 20.74 / 24.60 |
+| weights frozen at 1/4, same adapter | 20.58 | learned weights add nothing |
+| h0 copied into all 4 | 28.57 | |
+| delay_and_sum → whisper_lora_enc_das_2k (s230) | 20.77 | |
+
+- Fairness (the user's "close, not exact"): the init log-mel equals Whisper's on the mean of the aligned channels within 2.4e-5.
+  The adapter disabled and a fresh adapter give identical hypotheses. The init model is 1.48 points *better* than delay_and_sum → plain.
+- Reload exact; the weights moved only slightly from 1/4 (mean |Δ| 0.02–0.05).
+- AWS must run `scripts/align_rx.py` on the test sets (README).
+
+### Queue end
+Every item finished by 03:40 PT: no GPU errors, no resumes, and nothing started near the 06:45 cutoff. whisper_lora_enc_das_v2 (the original item 6) was
+not run, because the user replaced it. No training ran after 03:40.
+
+## Overnight test results (2026-12-04, AWS): every handoff scored on test_seen and test_unseen
+
+### Seed repeats: `enc_2k`, `array_2k`, `enc_das_2k` (overnight 1; 3 seeds each)
+
+Seeds 230 (original), 231 (`_s2`) and 232 (`_s3`), trained on the laptop. Every val check is within 0.5 points of the laptop README:
+- enc_2k: 27.73 / 27.68;
+- array_2k: 25.36 / 24.49;
+- enc_das: 21.15 / 21.55.
+
+Test WER (%), mean ± SD over 3 seeds:
+
+| split | SNR | enc_2k (h0) | array_2k | array_2k h0copy | DAS + enc_das_2k |
+|---|---|---|---|---|---|
+| test_seen | 0 | 65.1 ± 0.6 | 56.8 ± 1.0 | 68.0 ± 4.4 | **50.6 ± 1.8** |
+| test_seen | 5 | 37.6 ± 0.7 | 32.0 ± 0.5 | 38.2 ± 0.5 | **28.5 ± 0.3** |
+| test_seen | 10 | 21.3 ± 0.3 | 17.9 ± 0.2 | 21.6 ± 0.3 | **15.7 ± 0.2** |
+| test_seen | 20 | 8.8 ± 0.3 | 8.3 ± 0.2 | 9.0 ± 0.1 | **7.7 ± 0.4** |
+| test_unseen | 0 | 53.4 ± 2.4 | 46.5 ± 1.1 | 53.7 ± 0.8 | **38.0 ± 0.3** |
+| test_unseen | 5 | 29.2 ± 0.8 | 26.2 ± 0.3 | 29.4 ± 0.4 | **19.8 ± 0.7** |
+| test_unseen | 10 | 15.7 ± 0.3 | 14.2 ± 0.2 | 16.1 ± 0.2 | **10.7 ± 0.6** |
+| test_unseen | 20 | 7.1 ± 0.1 | 6.9 ± 0.1 | 7.0 ± 0.2 | **5.7 ± 0.1** |
+
+Seed-by-seed paired comparisons (count of the 8 points with a CI excluding 0, per seed 230 / 231 / 232):
+- **`array_2k` − `DAS + enc_das_2k`:** worse at 7 / 7 / 7 of 8 points, never better.
+  - Per-seed differences at unseen 0 dB: +8.7, +9.7, +7.0.
+  - **The key step-3 conclusion is seed-robust:** a learned attention combiner of the 4 log-mels is clearly
+    worse than classical delay-and-sum feeding an adapter.
+- **`array_2k` − `enc_2k`:** better at 7 / 6 / 7 of 8 points (unseen 0 dB: −5.1, −8.8, −7.1).
+- **`DAS + enc_das_2k` − `enc_2k`:** better at 8 / 7 / 8 of 8 points (unseen 0 dB: −13.8, −18.4, −14.1).
+- **`array_2k` − `array_2k_h0copy`:** better at 7 / 7 / 7 of 8 points.
+  - On every seed, the array model's gain comes from the other hydrophones, not from its added parameters.
+- Seed SDs are mostly 0.2–1.0 points. They are larger at 0 dB, where a few long hallucinated hypotheses move
+  corpus WER (h0copy seen 0 dB: ± 4.4; enc_2k unseen 0 dB: ± 2.4).
+
 ### `whisper_lora_array_das_2k` (overnight 1; laptop handoff, scored on AWS)
 
 The `array_2k` front end with a 5th token: the delay-and-sum log-mel. The residual is still added to
@@ -666,26 +818,32 @@ Paired differences (array_das_2k − other; * = 95% CI excludes 0):
 The laptop's diagnosis is consistent with this: a small residual on h0's log-mel can only nudge h0
 toward the delay-and-sum features. The dasanchor variant (residual on the delay-and-sum log-mel) tests that.
 
-### Item 4: whisper_lora_array_v2_2k (handed off 02:50)
-dasanchor + three front-end changes: shared normalization, ±5-frame Conv1d context, and gated softmax selection
-(gate initialized to 0, own lr 1e-2). Seed 230.
+### KEY comparison over 3 seeds (overnight 2a): `demucs_m4_aligned → whisper_lora_cascade_m4a_2k` vs `delay_and_sum → whisper_lora_enc_das_2k`
 
-| val WER (all 200) | evaluations 124 / 248 / 372 | best | h1–h3 → das copies | front end off |
+Seeds 230 (original; cascade trained on AWS), 231 (`_s2`) and 232 (`_s3`); the cascade seeds 231/232 were trained on the laptop.
+Val checks: cascade 20.53 / 20.37 (laptop 20.56 / 20.37); enc_das 21.15 / 21.55 (laptop 21.26 / 21.50).
+
+| split | SNR | cascade_m4a: mean ± SD | DAS + enc_das: mean ± SD | cascade − DAS: mean (per seed 230, 231, 232) |
 |---|---|---|---|---|
-| whisper_lora_array_v2_2k | 22.01 / 20.26 / 19.88 | **19.88** | 21.20 (+1.32) | 21.66 |
-| whisper_lora_array_dasanchor_2k (s230) | 25.17 / 20.61 / 20.88 | 20.61 | 20.74 (+0.13) | 21.85 |
+| test_seen | 0 | 48.4 ± 0.5 | 50.6 ± 1.8 | −2.2 (−1.1, −0.7, **−4.7**) |
+| test_seen | 5 | 26.9 ± 0.6 | 28.5 ± 0.3 | −1.6 (−1.3, −1.5, −2.0) |
+| test_seen | 10 | 14.6 ± 0.6 | 15.7 ± 0.2 | −1.0 (**−1.7**, −0.6, −0.9) |
+| test_seen | 20 | 7.8 ± 0.2 | 7.7 ± 0.4 | +0.0 (+0.0, −0.1, +0.2) |
+| test_unseen | 0 | 33.4 ± 0.5 | 38.0 ± 0.3 | **−4.6** (**−4.5, −3.9, −5.5**) |
+| test_unseen | 5 | 17.7 ± 0.2 | 19.8 ± 0.7 | **−2.1** (**−2.1, −2.7, −1.6**) |
+| test_unseen | 10 | 9.7 ± 0.4 | 10.7 ± 0.6 | −1.0 (−0.2, **−1.8**, −0.9) |
+| test_unseen | 20 | 5.4 ± 0.1 | 5.7 ± 0.1 | −0.3 (−0.5, −0.1, −0.3) |
 
-- **Gate:** 0.73 after training. In the pilot it reached 0.19 by step 31, while the selection weights stayed at 0.200 ± 0.001.
-- **Selection weights** (all val, h0..h3, das): 0.226 / 0.196 / 0.199 / 0.219 / 0.160. They vary little with SNR (full table in the README).
-- **v2 uses the hydrophones, and dasanchor does not.** Single-hydrophone replacements cost little or help (h1 → 19.29, h2 → 19.50, h3 → 20.53),
-  so the use is joint.
-- Shared normalization: Whisper's log-mel is absolute, so only the floor changes (see the design calls above).
-
-### Item 5: fusion branch → `whisper_lora_fusion_2k` (dasanchor's design + Demucs token)
-The user's rule: the improved design "works" only if (i) array_v2's best val WER ≤ 20.61 − 1.0, and (ii) h1–h3 → das copies raise it by ≥ 0.8.
-- (i) **fails:** 19.88 is 0.73 better, not 1.0.
-- (ii) **holds:** +1.32.
-- So the improved design was not applied to fusion. Decided automatically by `run_overnight_b.sh` (`logs/fusion_branch.json`).
+Bold per-seed values: the paired 95% CI excludes 0 for that seed. SD is over the three seeds.
+- **The cascade's advantage on the held-out family at 0 and 5 dB holds on every seed** (each seed significant).
+  The 3-seed mean differences are −4.6 and −2.1 points. They are 9 and 3 times the larger seed SD.
+- test_seen: lower on average at 0/5/10 dB (−2.2, −1.6, −1.0). Per seed this is significant only at 2 of 12 points.
+  There is no difference at 20 dB.
+- **The cascade is never significantly worse,** at any seed and any point.
+- **Caveats:**
+  - Adapter type: encoder + decoder (cascade) vs encoder-only (enc_das). The matched single-seed comparison
+    (`DAS + whisper_lora_das_2k`, above) gives the same pattern (unseen 0 dB −3.2*).
+  - The `demucs_m4_aligned` alignment was designed after seeing test_unseen.
 
 ### Matched adapter types: `delay_and_sum + whisper_lora_das_2k` (overnight 2b)
 
@@ -729,27 +887,6 @@ whisper_lora_fusion_2k (handed off 03:15): dasanchor + demucs_m4_aligned as a 6t
 - Fairness was exact, and the reload reproduced exactly.
 - The README gives AWS the exact 6-channel input: h0–h3, delay_and_sum, demucs_m4_aligned.
 
-### Item 6 (replacement): whisper_lora_cbf_2k, a learned complex beamformer (handed off 03:40)
-Aligned 4 hydrophones → Whisper STFT → per-frame Transformer over 4 tokens (log-magnitude, cos/sin of the phase vs h0) → complex weights
-(1/4 at init) → Σ w_c X_c → Whisper's log-mel → encoder LoRA (enc_das_2k's recipe). Seed 230.
-
-| val WER (all 200) | best | notes |
-|---|---|---|
-| mean of aligned channels → plain small.en (= init) | 23.87 | delay_and_sum → plain: 25.36 |
-| **whisper_lora_cbf_2k** | **20.74** | evaluations 21.96 / 20.74 / 24.60 |
-| weights frozen at 1/4, same adapter | 20.58 | learned weights add nothing |
-| h0 copied into all 4 | 28.57 | |
-| delay_and_sum → whisper_lora_enc_das_2k (s230) | 20.77 | |
-
-- Fairness (the user's "close, not exact"): the init log-mel equals Whisper's on the mean of the aligned channels within 2.4e-5.
-  The adapter disabled and a fresh adapter give identical hypotheses. The init model is 1.48 points *better* than delay_and_sum → plain.
-- Reload exact; the weights moved only slightly from 1/4 (mean |Δ| 0.02–0.05).
-- AWS must run `scripts/align_rx.py` on the test sets (README).
-
-### Queue end
-Every item finished by 03:40 PT: no GPU errors, no resumes, and nothing started near the 06:45 cutoff. whisper_lora_enc_das_v2 (the original item 6) was
-not run, because the user replaced it. No training ran after 03:40.
-
 ### `whisper_lora_array_dasanchor_2k`, seed 230 (overnight 2c; laptop handoff, scored on AWS)
 
 The array_das design, but with the front end's residual added to the **delay-and-sum** log-mel (anchor = input 4).
@@ -782,64 +919,32 @@ Paired differences (dasanchor − other; * = CI excludes 0):
 - **vs feoff:** significant only at unseen 0 dB (−1.0*). Otherwise −2.4 to +0.7, not significant.
 - **vs `cascade_m4a`:** the cascade is better at all 8 points, significantly at unseen 0 dB (+3.6*) and 5 dB (+1.8*).
 
-### KEY comparison over 3 seeds (overnight 2a): `demucs_m4_aligned → whisper_lora_cascade_m4a_2k` vs `delay_and_sum → whisper_lora_enc_das_2k`
+### `whisper_lora_array_dasanchor_2k` over 3 seeds (overnight 2c)
 
-Seeds 230 (original; cascade trained on AWS), 231 (`_s2`) and 232 (`_s3`); the cascade seeds 231/232 were trained on the laptop.
-Val checks: cascade 20.53 / 20.37 (laptop 20.56 / 20.37); enc_das 21.15 / 21.55 (laptop 21.26 / 21.50).
+Seeds 230 / 231 / 232. Val checks:
+- the model: 20.69 / 20.99 / 21.07 (laptop 20.61 / 20.93 / 21.12);
+- feoff: 21.80 / 27.19 / 21.37 (laptop 21.85 / 27.19 / 21.45).
 
-| split | SNR | cascade_m4a: mean ± SD | DAS + enc_das: mean ± SD | cascade − DAS: mean (per seed 230, 231, 232) |
-|---|---|---|---|---|
-| test_seen | 0 | 48.4 ± 0.5 | 50.6 ± 1.8 | −2.2 (−1.1, −0.7, **−4.7**) |
-| test_seen | 5 | 26.9 ± 0.6 | 28.5 ± 0.3 | −1.6 (−1.3, −1.5, −2.0) |
-| test_seen | 10 | 14.6 ± 0.6 | 15.7 ± 0.2 | −1.0 (**−1.7**, −0.6, −0.9) |
-| test_seen | 20 | 7.8 ± 0.2 | 7.7 ± 0.4 | +0.0 (+0.0, −0.1, +0.2) |
-| test_unseen | 0 | 33.4 ± 0.5 | 38.0 ± 0.3 | **−4.6** (**−4.5, −3.9, −5.5**) |
-| test_unseen | 5 | 17.7 ± 0.2 | 19.8 ± 0.7 | **−2.1** (**−2.1, −2.7, −1.6**) |
-| test_unseen | 10 | 9.7 ± 0.4 | 10.7 ± 0.6 | −1.0 (−0.2, **−1.8**, −0.9) |
-| test_unseen | 20 | 5.4 ± 0.1 | 5.7 ± 0.1 | −0.3 (−0.5, −0.1, −0.3) |
+| split | SNR | dasanchor | das123 control | feoff control | DAS + enc_das_2k | dasanchor − DAS, per seed |
+|---|---|---|---|---|---|---|
+| test_seen | 0 | 50.1 ± 1.8 | 49.5 ± 1.1 | 51.8 ± 2.8 | 50.6 ± 1.8 | +1.2, +1.9, −4.6* |
+| test_seen | 5 | 27.9 ± 0.4 | 28.5 ± 0.2 | 28.8 ± 1.5 | 28.5 ± 0.3 | −0.5, −0.7, −0.5 |
+| test_seen | 10 | 15.4 ± 0.5 | 15.5 ± 0.4 | 15.8 ± 0.3 | 15.7 ± 0.2 | −0.6, +0.1, −0.3 |
+| test_seen | 20 | 8.1 ± 0.3 | 8.2 ± 0.2 | 8.0 ± 0.3 | 7.7 ± 0.4 | +0.9, −0.1, +0.3 |
+| test_unseen | 0 | 37.0 ± 0.1 | 37.2 ± 0.3 | 37.4 ± 0.6 | 38.0 ± 0.3 | −0.9, −0.9, −1.3 |
+| test_unseen | 5 | 19.6 ± 0.2 | 19.7 ± 0.1 | 20.0 ± 0.6 | 19.8 ± 0.7 | −0.3, −0.7, +0.4 |
+| test_unseen | 10 | 11.1 ± 0.3 | 11.0 ± 0.3 | 11.0 ± 0.4 | 10.7 ± 0.6 | +0.4, +0.0, +0.7* |
+| test_unseen | 20 | 5.8 ± 0.1 | 5.8 ± 0.0 | 5.7 ± 0.0 | 5.7 ± 0.1 | −0.1, +0.1, +0.1 |
 
-Bold per-seed values: the paired 95% CI excludes 0 for that seed. SD is over the three seeds.
-- **The cascade's advantage on the held-out family at 0 and 5 dB holds on every seed** (each seed significant).
-  The 3-seed mean differences are −4.6 and −2.1 points. They are 9 and 3 times the larger seed SD.
-- test_seen: lower on average at 0/5/10 dB (−2.2, −1.6, −1.0). Per seed this is significant only at 2 of 12 points.
-  There is no difference at 20 dB.
-- **The cascade is never significantly worse,** at any seed and any point.
-- **Caveats:**
-  - Adapter type: encoder + decoder (cascade) vs encoder-only (enc_das). The matched single-seed comparison
-    (`DAS + whisper_lora_das_2k`, above) gives the same pattern (unseen 0 dB −3.2*).
-  - The `demucs_m4_aligned` alignment was designed after seeing test_unseen.
-
-### Seed repeats: `enc_2k`, `array_2k`, `enc_das_2k` (overnight 1; 3 seeds each)
-
-Seeds 230 (original), 231 (`_s2`) and 232 (`_s3`), trained on the laptop. Every val check is within 0.5 points of the laptop README:
-- enc_2k: 27.73 / 27.68;
-- array_2k: 25.36 / 24.49;
-- enc_das: 21.15 / 21.55.
-
-Test WER (%), mean ± SD over 3 seeds:
-
-| split | SNR | enc_2k (h0) | array_2k | array_2k h0copy | DAS + enc_das_2k |
-|---|---|---|---|---|---|
-| test_seen | 0 | 65.1 ± 0.6 | 56.8 ± 1.0 | 68.0 ± 4.4 | **50.6 ± 1.8** |
-| test_seen | 5 | 37.6 ± 0.7 | 32.0 ± 0.5 | 38.2 ± 0.5 | **28.5 ± 0.3** |
-| test_seen | 10 | 21.3 ± 0.3 | 17.9 ± 0.2 | 21.6 ± 0.3 | **15.7 ± 0.2** |
-| test_seen | 20 | 8.8 ± 0.3 | 8.3 ± 0.2 | 9.0 ± 0.1 | **7.7 ± 0.4** |
-| test_unseen | 0 | 53.4 ± 2.4 | 46.5 ± 1.1 | 53.7 ± 0.8 | **38.0 ± 0.3** |
-| test_unseen | 5 | 29.2 ± 0.8 | 26.2 ± 0.3 | 29.4 ± 0.4 | **19.8 ± 0.7** |
-| test_unseen | 10 | 15.7 ± 0.3 | 14.2 ± 0.2 | 16.1 ± 0.2 | **10.7 ± 0.6** |
-| test_unseen | 20 | 7.1 ± 0.1 | 6.9 ± 0.1 | 7.0 ± 0.2 | **5.7 ± 0.1** |
-
-Seed-by-seed paired comparisons (count of the 8 points with a CI excluding 0, per seed 230 / 231 / 232):
-- **`array_2k` − `DAS + enc_das_2k`:** worse at 7 / 7 / 7 of 8 points, never better.
-  - Per-seed differences at unseen 0 dB: +8.7, +9.7, +7.0.
-  - **The key step-3 conclusion is seed-robust:** a learned attention combiner of the 4 log-mels is clearly
-    worse than classical delay-and-sum feeding an adapter.
-- **`array_2k` − `enc_2k`:** better at 7 / 6 / 7 of 8 points (unseen 0 dB: −5.1, −8.8, −7.1).
-- **`DAS + enc_das_2k` − `enc_2k`:** better at 8 / 7 / 8 of 8 points (unseen 0 dB: −13.8, −18.4, −14.1).
-- **`array_2k` − `array_2k_h0copy`:** better at 7 / 7 / 7 of 8 points.
-  - On every seed, the array model's gain comes from the other hydrophones, not from its added parameters.
-- Seed SDs are mostly 0.2–1.0 points. They are larger at 0 dB, where a few long hallucinated hypotheses move
-  corpus WER (h0copy seen 0 dB: ± 4.4; enc_2k unseen 0 dB: ± 2.4).
+Cells are mean ± SD over 3 seeds. The last column is the seed-by-seed paired difference (seed k vs `enc_das_2k` seed k).
+- **dasanchor ties `DAS + enc_das_2k` on all three seeds.**
+  - Two of 24 seed × point differences are significant, one in each direction.
+  - The 3-seed means differ by ≤ 1.0 point everywhere.
+- **The hydrophones are unused on every seed.** das123 is within 0.6 points of the model everywhere.
+- **The front end's correction does little on test.**
+  - feoff costs ≤ 2.9 points, and only 1 of 24 seed × point differences is significant.
+  - On val, seed 231's feoff cost 6.3 points (27.19 vs 20.93). On test the same seed loses at most 2.1, none significant.
+    The large val effect does not carry over.
 
 ### `whisper_lora_array_v2_2k` (overnight 2d; laptop handoff, scored on AWS)
 
@@ -890,6 +995,48 @@ Paired differences (array_v2 − other; * = CI excludes 0):
     The log-mel inputs are polarity-invariant, so the cause is more likely the geometry or the channel statistics. This was not tested.
 - Single seed. The val gain over dasanchor was 0.73, below the user's 1.0-point fusion bar, so fusion used the dasanchor branch.
 
+### Fusion: `whisper_lora_fusion_2k` (overnight 2e; laptop handoff, scored on AWS)
+
+**Branch:** the laptop took the **dasanchor** branch (`fusion_branch.json`).
+- The user's rule needs array_v2 ≥ 1.0 point better than dasanchor on val, and its das123 control costing ≥ 0.8 points.
+- array_v2 was 0.73 better, so the first condition failed.
+
+The model is dasanchor's design plus a 6th source, the `demucs_m4_aligned` output, with the residual anchored on delay-and-sum.
+- New evaluator input mode `rx_das_m4a`: 4 rx + delay_and_sum + demucs_m4_aligned, int16 / 32768, in the README's order.
+- Controls: `_demucs2das`, `_das123`, `_feoff`.
+- Val checks:
+  - the model: 20.77% (laptop 20.69%);
+  - demucs2das: 22.28% (22.28%);
+  - das123: 20.83% (20.80%);
+  - feoff: 21.47% (21.50%).
+- Seed 230.
+
+| split | SNR | dasanchor | **fusion** | demucs2das | das123 | feoff | DAS + das_2k (enc+dec) | m4_aligned + cascade_m4a_2k |
+|---|---|---|---|---|---|---|---|---|
+| test_seen | 0 | 50.6 | 48.6 | 50.0 | 48.5 | 51.6 | 49.8 | **48.2** |
+| test_seen | 5 | 28.3 | **26.8** | 28.9 | **26.8** | 29.0 | 28.3 | 27.5 |
+| test_seen | 10 | 15.1 | 15.5 | 15.7 | 15.1 | 15.9 | 15.4 | **14.0** |
+| test_seen | 20 | 8.4 | **7.2** | **7.2** | 7.3 | 7.5 | 7.3 | 7.5 |
+| test_unseen | 0 | 37.1 | 36.5 | 39.0 | 36.9 | 39.6 | 36.7 | **33.5** |
+| test_unseen | 5 | 19.7 | 19.0 | 20.4 | 18.9 | 20.0 | 19.2 | **17.9** |
+| test_unseen | 10 | 10.8 | 10.8 | 11.0 | 10.8 | 10.6 | 10.8 | **10.2** |
+| test_unseen | 20 | 5.7 | 5.7 | 5.6 | 5.8 | 5.7 | 5.5 | **5.4** |
+
+Paired differences (fusion − other; * = CI excludes 0):
+- **vs dasanchor (the comparison model):** −2.0 / −1.5* / +0.4 / −1.2* seen; −0.6 / −0.7 / −0.0 / −0.0 unseen.
+  - A small gain on the training families only.
+- **vs `demucs_m4_aligned + cascade_m4a_2k`:** +0.4 / −0.7 / +1.4* / −0.3 seen; **+3.0*** / +1.1 / +0.6 / +0.3 unseen.
+  - **Fusion does not reach the plain cascade on the held-out family.**
+- **vs demucs2das (Demucs token replaced by delay-and-sum):** −1.4 / −2.1* / −0.2 / +0.0 seen; −2.6* / −1.4* / −0.2 / +0.1 unseen.
+  - **The model uses the Demucs token,** most at low SNR on the held-out family.
+- **vs das123:** |Δ| ≤ 0.4, none significant. The hydrophones are unused, as in dasanchor.
+- **vs feoff:** −3.0* / −2.2* / −0.5 / −0.3* seen; −3.2* / −1.0* / +0.2 / +0.0 unseen. The front end's correction matters here.
+- **vs `DAS + das_2k`:** significant only at seen 5 dB (−1.5*).
+- **Reading:** feeding the Demucs output in as a token, with the residual still anchored on delay-and-sum, recovers only part of
+  what the cascade gets by feeding Demucs directly to the adapter. This is the laptop's "anchor + small residual" limit
+  (residual RMS 0.038).
+- Single seed. The alignment inside demucs_m4_aligned was designed after seeing test_unseen.
+
 ### `whisper_lora_cbf_2k` (overnight 2f, replacing `whisper_lora_enc_das_v2` per the user; laptop handoff, scored on AWS)
 
 A learned complex beamformer in Whisper's STFT domain:
@@ -932,72 +1079,3 @@ Paired differences (cbf − other; * = CI excludes 0):
   - Significantly worse on test_unseen at 0, 5 and 20 dB (+3.5*, +2.4*, +0.8*).
   - The learned Demucs enhancer on the same aligned channels does more than averaging them.
 - The alignment used here is the one designed after seeing test_unseen (see the P3a caveat).
-
-### `whisper_lora_array_dasanchor_2k` over 3 seeds (overnight 2c)
-
-Seeds 230 / 231 / 232. Val checks:
-- the model: 20.69 / 20.99 / 21.07 (laptop 20.61 / 20.93 / 21.12);
-- feoff: 21.80 / 27.19 / 21.37 (laptop 21.85 / 27.19 / 21.45).
-
-| split | SNR | dasanchor | das123 control | feoff control | DAS + enc_das_2k | dasanchor − DAS, per seed |
-|---|---|---|---|---|---|---|
-| test_seen | 0 | 50.1 ± 1.8 | 49.5 ± 1.1 | 51.8 ± 2.8 | 50.6 ± 1.8 | +1.2, +1.9, −4.6* |
-| test_seen | 5 | 27.9 ± 0.4 | 28.5 ± 0.2 | 28.8 ± 1.5 | 28.5 ± 0.3 | −0.5, −0.7, −0.5 |
-| test_seen | 10 | 15.4 ± 0.5 | 15.5 ± 0.4 | 15.8 ± 0.3 | 15.7 ± 0.2 | −0.6, +0.1, −0.3 |
-| test_seen | 20 | 8.1 ± 0.3 | 8.2 ± 0.2 | 8.0 ± 0.3 | 7.7 ± 0.4 | +0.9, −0.1, +0.3 |
-| test_unseen | 0 | 37.0 ± 0.1 | 37.2 ± 0.3 | 37.4 ± 0.6 | 38.0 ± 0.3 | −0.9, −0.9, −1.3 |
-| test_unseen | 5 | 19.6 ± 0.2 | 19.7 ± 0.1 | 20.0 ± 0.6 | 19.8 ± 0.7 | −0.3, −0.7, +0.4 |
-| test_unseen | 10 | 11.1 ± 0.3 | 11.0 ± 0.3 | 11.0 ± 0.4 | 10.7 ± 0.6 | +0.4, +0.0, +0.7* |
-| test_unseen | 20 | 5.8 ± 0.1 | 5.8 ± 0.0 | 5.7 ± 0.0 | 5.7 ± 0.1 | −0.1, +0.1, +0.1 |
-
-Cells are mean ± SD over 3 seeds. The last column is the seed-by-seed paired difference (seed k vs `enc_das_2k` seed k).
-- **dasanchor ties `DAS + enc_das_2k` on all three seeds.**
-  - Two of 24 seed × point differences are significant, one in each direction.
-  - The 3-seed means differ by ≤ 1.0 point everywhere.
-- **The hydrophones are unused on every seed.** das123 is within 0.6 points of the model everywhere.
-- **The front end's correction does little on test.**
-  - feoff costs ≤ 2.9 points, and only 1 of 24 seed × point differences is significant.
-  - On val, seed 231's feoff cost 6.3 points (27.19 vs 20.93). On test the same seed loses at most 2.1, none significant.
-    The large val effect does not carry over.
-
-### Fusion: `whisper_lora_fusion_2k` (overnight 2e; laptop handoff, scored on AWS)
-
-**Branch:** the laptop took the **dasanchor** branch (`fusion_branch.json`).
-- The user's rule needs array_v2 ≥ 1.0 point better than dasanchor on val, and its das123 control costing ≥ 0.8 points.
-- array_v2 was 0.73 better, so the first condition failed.
-
-The model is dasanchor's design plus a 6th source, the `demucs_m4_aligned` output, with the residual anchored on delay-and-sum.
-- New evaluator input mode `rx_das_m4a`: 4 rx + delay_and_sum + demucs_m4_aligned, int16 / 32768, in the README's order.
-- Controls: `_demucs2das`, `_das123`, `_feoff`.
-- Val checks:
-  - the model: 20.77% (laptop 20.69%);
-  - demucs2das: 22.28% (22.28%);
-  - das123: 20.83% (20.80%);
-  - feoff: 21.47% (21.50%).
-- Seed 230.
-
-| split | SNR | dasanchor | **fusion** | demucs2das | das123 | feoff | DAS + das_2k (enc+dec) | m4_aligned + cascade_m4a_2k |
-|---|---|---|---|---|---|---|---|---|
-| test_seen | 0 | 50.6 | 48.6 | 50.0 | 48.5 | 51.6 | 49.8 | **48.2** |
-| test_seen | 5 | 28.3 | **26.8** | 28.9 | **26.8** | 29.0 | 28.3 | 27.5 |
-| test_seen | 10 | 15.1 | 15.5 | 15.7 | 15.1 | 15.9 | 15.4 | **14.0** |
-| test_seen | 20 | 8.4 | **7.2** | **7.2** | 7.3 | 7.5 | 7.3 | 7.5 |
-| test_unseen | 0 | 37.1 | 36.5 | 39.0 | 36.9 | 39.6 | 36.7 | **33.5** |
-| test_unseen | 5 | 19.7 | 19.0 | 20.4 | 18.9 | 20.0 | 19.2 | **17.9** |
-| test_unseen | 10 | 10.8 | 10.8 | 11.0 | 10.8 | 10.6 | 10.8 | **10.2** |
-| test_unseen | 20 | 5.7 | 5.7 | 5.6 | 5.8 | 5.7 | 5.5 | **5.4** |
-
-Paired differences (fusion − other; * = CI excludes 0):
-- **vs dasanchor (the comparison model):** −2.0 / −1.5* / +0.4 / −1.2* seen; −0.6 / −0.7 / −0.0 / −0.0 unseen.
-  - A small gain on the training families only.
-- **vs `demucs_m4_aligned + cascade_m4a_2k`:** +0.4 / −0.7 / +1.4* / −0.3 seen; **+3.0*** / +1.1 / +0.6 / +0.3 unseen.
-  - **Fusion does not reach the plain cascade on the held-out family.**
-- **vs demucs2das (Demucs token replaced by delay-and-sum):** −1.4 / −2.1* / −0.2 / +0.0 seen; −2.6* / −1.4* / −0.2 / +0.1 unseen.
-  - **The model uses the Demucs token,** most at low SNR on the held-out family.
-- **vs das123:** |Δ| ≤ 0.4, none significant. The hydrophones are unused, as in dasanchor.
-- **vs feoff:** −3.0* / −2.2* / −0.5 / −0.3* seen; −3.2* / −1.0* / +0.2 / +0.0 unseen. The front end's correction matters here.
-- **vs `DAS + das_2k`:** significant only at seen 5 dB (−1.5*).
-- **Reading:** feeding the Demucs output in as a token, with the residual still anchored on delay-and-sum, recovers only part of
-  what the cascade gets by feeding Demucs directly to the adapter. This is the laptop's "anchor + small residual" limit
-  (residual RMS 0.038).
-- Single seed. The alignment inside demucs_m4_aligned was designed after seeing test_unseen.
