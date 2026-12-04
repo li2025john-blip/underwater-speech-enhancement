@@ -1,0 +1,5 @@
+{
+ "audio_from": "clean_target",
+ "recognizer": "whisper_lora_enc_2k",
+ "checkpoint": "checkpoints/whisper_lora_enc_2k/best_wer.pt"
+}
