@@ -269,3 +269,31 @@ def test_transcribe_uses_given_model():
             assert kw["temperature"] == 0.0 and kw["language"] == "en" and kw["condition_on_previous_text"] is False
             return {"text": f"n{len(a)}"}
     assert transcribe([np.zeros(5), np.zeros(7)], CFG, model=M()) == ["n5", "n7"]
+
+
+# --- named run reading all hydrophones of _rx (array recognizers) -------------------------------
+
+def test_named_run_rx_feeds_all_hydrophones_and_scores_signal_on_h0(setup):
+    tmp, data, outputs, rows = setup
+    d = data / "test_seen"
+    meta = list(csv.DictReader(open(d / "metadata.csv")))
+    for m in meta:
+        clean, _ = sf.read(d / m["clean_path"])
+        rx = np.stack([clean + 0.01 * k for k in range(4)], axis=1) * np.array([1, -1, 1, -1])
+        sf.write(d / f"{m['id']}_rx.flac", rx, FS, subtype="PCM_16")
+        m["rx_path"] = f"{m['id']}_rx.flac"
+    with open(d / "metadata.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(meta[0]))
+        w.writeheader()
+        w.writerows(meta)
+    ev.register_run(outputs, "arr", audio_from="rx", recognizer="whisper_lora_array_2k")
+    shapes = []
+
+    class Shape(FakeASR):
+        def __call__(self, items):
+            shapes.extend(a.shape for _, a in items)
+            return super().__call__(items)
+    per, _ = score(setup, asr=Shape(rows), method="arr")
+    assert shapes and all(s == (FS, 4) for s in shapes)
+    assert all(np.isfinite(p["stoi"]) for p in per)
+    assert (outputs / "arr" / "test_seen" / "transcripts.csv").exists()

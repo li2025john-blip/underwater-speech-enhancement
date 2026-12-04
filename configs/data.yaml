@@ -127,6 +127,9 @@ evaluation:                 # scripts/evaluate.py (CLAUDE.md Block 1); every met
     whisper_lora: checkpoints/whisper_lora/best_wer.pt               # enc+dec LoRA, processed_v2 train (7133)
     whisper_lora_2k: checkpoints/whisper_lora_2k/best_wer.pt         # enc+dec LoRA, original 2000 (1999)
     whisper_lora_enc_2k: checkpoints/whisper_lora_enc_2k/best_wer.pt # encoder-only LoRA, original 2000
+    whisper_lora_array_2k: checkpoints/whisper_lora_array_2k/best_wer.pt   # array front end + encoder LoRA (laptop)
+    whisper_lora_enc_das_2k: checkpoints/whisper_lora_enc_das_2k/best_wer.pt  # encoder LoRA trained on delay_and_sum (laptop)
+    whisper_lora_cascade_m4a_2k: checkpoints/whisper_lora_cascade_m4a_2k/best_wer.pt  # enc+dec LoRA on demucs_m4_aligned (AWS)
   # fixed plot colour per method (reference categorical palette, slots 1-4 in order)
   method_colors: {raw: "#2a78d6", wiener: "#eb6834", demucs_zeroshot: "#1baf7a",
                   demucs_ft_wer: "#eda100", demucs_ft_loss: "#e87ba4",
@@ -302,6 +305,15 @@ whisper_lora_enc_das_2k:    # (laptop GPU, user 2026-12-03): whisper_lora_enc_2k
   eval_every: 124
   parts: [encoder]
   checkpoints: checkpoints/whisper_lora_enc_das_2k
+
+whisper_lora_cascade_m4a_2k:  # (AWS, user 2026-12-04): whisper_lora_2k trained and validated on demucs_m4_aligned outputs
+  # (baselines.py --method demucs_m4_aligned --outputs data/scratch/m4a) instead of raw hydrophone 0; merged over
+  # whisper_lora. Everything else identical to whisper_lora_2k (encoder + decoder LoRA, same recipe).
+  data_root: data/processed   # metadata / transcripts / align_fail flags
+  input_root: data/scratch/m4a/demucs_m4_aligned   # {split}/{id}.flac, one channel
+  expected_excluded: 1
+  eval_every: 124
+  checkpoints: checkpoints/whisper_lora_cascade_m4a_2k
 
 whisper_lora_array_das_2k:  # (laptop GPU, user 2026-12-03): whisper_lora_array_2k + a 5th token = the delay_and_sum
   # output's log-mel (own index embedding), still a zero-init residual onto h0's log-mel; merged over whisper_lora

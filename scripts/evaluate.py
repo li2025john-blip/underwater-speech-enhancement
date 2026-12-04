@@ -120,28 +120,38 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     meta = read_csv(Path(data_root) / split / "metadata.csv")
     run = read_run(outputs_root, method)
     cache_dir = Path(outputs_root) / method / split
-    out = Path(outputs_root) / (run["audio_from"] if run else method) / split
-    missing = [m["id"] for m in meta if not (out / f"{m['id']}.flac").exists()]
+    multi = bool(run) and run["audio_from"] == "rx"     # array recognizer: all hydrophones of {id}_rx.flac
+    by_id = {m["id"]: m for m in meta}
+    if multi:
+        out = Path(data_root) / split
+        path_of = {i: out / m["rx_path"] for i, m in by_id.items()}
+    else:
+        out = Path(outputs_root) / (run["audio_from"] if run else method) / split
+        path_of = {i: out / f"{i}.flac" for i in by_id}
+    missing = [i for i, p in path_of.items() if not p.exists()]
     if missing:
         raise FileNotFoundError(f"{len(missing)} of {len(meta)} outputs missing in {out} "
-                                f"(e.g. {missing[0]}.flac)")
-    sha = {m["id"]: hashlib.sha1((out / f"{m['id']}.flac").read_bytes()).hexdigest() for m in meta}
-    by_id = {m["id"]: m for m in meta}
+                                f"(e.g. {path_of[missing[0]].name})")
+    sha = {i: hashlib.sha1(p.read_bytes()).hexdigest() for i, p in path_of.items()}
     clean_cache = {}
 
-    def audio(i):
-        x, f = sf.read(out / f"{i}.flac")
-        if x.ndim == 2 and x.shape[1] == 1:
+    def audio(i, all_channels=False):
+        """(x, clean). x is mono; for an rx named run, (T, M) if all_channels else hydrophone 0."""
+        x, f = sf.read(path_of[i], dtype="int16" if multi else "float64")
+        if multi:
+            x = x.astype(np.float32) / 32768.0           # as the array recognizer was trained and validated
+            x = x if all_channels else x[:, 0].astype(np.float64)
+        elif x.ndim == 2 and x.shape[1] == 1:
             x = x[:, 0]
-        if f != fs or x.ndim != 1:
-            raise ValueError(f"{out / i}.flac: need 1 channel at {fs} Hz, got shape {x.shape} at {f} Hz")
+        if f != fs or (x.ndim != 1 and not all_channels):
+            raise ValueError(f"{path_of[i]}: need 1 channel at {fs} Hz, got shape {x.shape} at {f} Hz")
         cp = Path(data_root) / split / by_id[i]["clean_path"]
         if cp not in clean_cache:
             clean_cache.clear()
             clean_cache[cp] = sf.read(cp)[0]
         c = clean_cache[cp]
         if len(x) != len(c):
-            raise ValueError(f"{out / i}.flac: length {len(x)} != clean target length {len(c)}")
+            raise ValueError(f"{path_of[i]}: length {len(x)} != clean target length {len(c)}")
         return x, c
 
     for i in by_id:          # validate every file before spending GPU time
@@ -151,13 +161,13 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     tpath, spath = cache_dir / "transcripts.csv", cache_dir / "signal_metrics.csv"
     tcache = {} if force else _load_cache(tpath)
     scache = {} if force else _load_cache(spath)
-    if run and not force:                     # same audio -> same signal metrics: seed from its folder
+    if run and not multi and not force:       # same audio -> same signal metrics: seed from its folder
         for i, r in _load_cache(out / "signal_metrics.csv").items():
             if i not in scache or scache[i]["audio_sha1"] != sha.get(i):
                 scache[i] = r
     stale = lambda cache: [i for i in by_id if i not in cache or cache[i]["audio_sha1"] != sha[i]]
 
-    _cached(tcache, stale(tcache), lambda ids: [{"hypothesis": h} for h in asr([(i, audio(i)[0]) for i in ids])],
+    _cached(tcache, stale(tcache), lambda ids: [{"hypothesis": h} for h in asr([(i, audio(i, all_channels=multi)[0]) for i in ids])],
             tpath, ["id", "audio_sha1", "hypothesis"], sha)
 
     def signal(ids):
@@ -340,11 +350,20 @@ def recognizer_asr(cfg, name):
             dev = "cuda" if torch.cuda.is_available() else "cpu"
             ck = Path(cfg["evaluation"]["recognizers"][name])
             model = whisper.load_model(cfg["whisper"]["model"], device=dev)
-            info = load_adapter(model, ck if ck.is_absolute() else ROOT / ck, device=dev)
-            print(f"recognizer {name}: {ck} (step {info.get('step')})", flush=True)
-            _RECOGNIZERS[name] = model
+            info = load_adapter(model, ck if ck.is_absolute() else ROOT / ck, device=dev, allow_frontend=True)
+            fe = None
+            if "frontend" in info:          # array recognizer (whisper_lora_array_2k): (M, T) input, own log-mel
+                from src.array_frontend import load_frontend
+                fe = load_frontend(info["frontend"], dev)
+            print(f"recognizer {name}: {ck} (step {info.get('step')}, front end {'yes' if fe else 'no'})", flush=True)
+            _RECOGNIZERS[name] = (model, fe)
         from src.asr import transcribe
-        return transcribe([a for _, a in items], cfg, model=_RECOGNIZERS[name])
+        model, fe = _RECOGNIZERS[name]
+        if fe is None:
+            return transcribe([a for _, a in items], cfg, model=model)
+        from src.array_frontend import array_transcribe_mel
+        with array_transcribe_mel(fe):
+            return transcribe([np.ascontiguousarray(a.T) for _, a in items], cfg, model=model)
     return asr
 
 
