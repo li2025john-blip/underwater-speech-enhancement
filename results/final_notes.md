@@ -617,3 +617,17 @@ resume from `latest.pt` at the last epoch boundary (`overnight_lib.sh: train_ret
   step 372 does not recur on the laptop seeds (20.99 / 20.80).
 - The cascade leads seed by seed by 0.4–1.1 points on val, but its adapter type differs (encoder + decoder). Item 3 removes that difference.
 - Both reloads reproduced exactly.
+
+### Item 3: whisper_lora_das_2k (delay-and-sum → encoder + decoder LoRA; handed off 02:15)
+One change from whisper_lora_enc_das_2k: encoder + decoder LoRA (whisper_lora_2k's recipe), seed 230.
+
+| val WER (all 200), seed 230 | evaluations 124 / 248 / 372 | best |
+|---|---|---|
+| delay_and_sum → whisper_lora_das_2k (enc + dec) | 22.61 / 22.07 / 27.06 | 22.07 |
+| delay_and_sum → whisper_lora_enc_das_2k (enc) | 27.49 / 20.77 / 21.23 | 20.77 |
+| demucs_m4_aligned → whisper_lora_cascade_m4a_2k (enc + dec) | 21.12 / 20.37 / 25.60 | 20.37 |
+
+- With the same adapter type, the aligned-Demucs cascade is 1.7 points better than the delay-and-sum one.
+- On delay-and-sum input the encoder-only adapter is better. The encoder + decoder adapter overfits in epoch 3
+  (train loss 0.187 against 0.342), with the same step-372 jump as AWS's cascade seed 230.
+- Fairness was exact and the reload reproduced exactly.
