@@ -153,6 +153,8 @@ evaluation:                 # scripts/evaluate.py (CLAUDE.md Block 1); every met
     whisper_lora_array_dasanchor_2k_s2: checkpoints/whisper_lora_array_dasanchor_2k_s2/best_wer.pt  # seed repeat (laptop, seed 231)
     whisper_lora_array_dasanchor_2k_s3: checkpoints/whisper_lora_array_dasanchor_2k_s3/best_wer.pt  # seed repeat (laptop, seed 232)
     whisper_lora_array_v2_2k: checkpoints/whisper_lora_array_v2_2k/best_wer.pt  # v2 front end (shared norm, context, gated selection), anchor DAS (laptop)
+    whisper_lora_array_v2_2k_s2: checkpoints/whisper_lora_array_v2_2k_s2/best_wer.pt  # post-freeze seed repeat (laptop, seed 231)
+    whisper_lora_array_v2_2k_s3: checkpoints/whisper_lora_array_v2_2k_s3/best_wer.pt  # post-freeze seed repeat (laptop, seed 232)
     whisper_lora_fusion_2k: checkpoints/whisper_lora_fusion_2k/best_wer.pt  # dasanchor + demucs_m4_aligned as 6th source (laptop)
     whisper_lora_cbf_2k: checkpoints/whisper_lora_cbf_2k/best_wer.pt  # learned complex beamformer over aligned hydrophones + encoder LoRA (laptop)
   # fixed plot colour per method (reference categorical palette, slots 1-4 in order)

@@ -1,0 +1,31 @@
+group,split,family,snr_db,n_utts,corr_zero_lag,corr_aligned,wer_das,wer_oracle_single,oracle_minus_das
+purple,test_seen,purple,0,76,0.4052,0.4451,84.17,65.22,-18.95
+purple,test_seen,purple,5,76,0.405,0.4841,48.19,36.48,-11.71
+purple,test_seen,purple,10,76,0.4092,0.5127,28.6,18.24,-10.36
+purple,test_seen,purple,20,76,0.4122,0.5308,9.44,6.1,-3.34
+purple,test_seen,purple,all,304,0.4079,0.4932,,,
+yellow,test_seen,yellow,0,59,0.5101,0.5703,49.54,52.42,2.88
+yellow,test_seen,yellow,5,59,0.6065,0.7104,23.79,26.95,3.16
+yellow,test_seen,yellow,10,59,0.6641,0.7966,14.96,12.08,-2.88
+yellow,test_seen,yellow,20,59,0.6966,0.8455,9.01,6.97,-2.04
+yellow,test_seen,yellow,all,236,0.6193,0.7307,,,
+blue,test_seen,blue,0,65,0.2738,0.4228,43.05,57.92,14.88
+blue,test_seen,blue,5,65,0.4089,0.6526,22.01,29.49,7.48
+blue,test_seen,blue,10,65,0.4901,0.7963,11.8,13.73,1.94
+blue,test_seen,blue,20,65,0.5356,0.8795,4.49,3.87,-0.62
+blue,test_seen,blue,all,260,0.4271,0.6878,,,
+test_seen (3 families),test_seen,all,0,200,0.3934,0.4748,60.98,59.13,-1.85
+test_seen (3 families),test_seen,all,5,200,0.4657,0.6056,32.73,31.46,-1.27
+test_seen (3 families),test_seen,all,10,200,0.5107,0.6886,19.28,15.0,-4.28
+test_seen (3 families),test_seen,all,20,200,0.5362,0.737,7.76,5.66,-2.1
+test_seen (3 families),test_seen,all,all,800,0.4765,0.6265,,,
+black (test_unseen),test_unseen,all,0,200,0.6615,0.6769,45.13,47.17,2.04
+black (test_unseen),test_unseen,all,5,200,0.809,0.8375,24.05,23.31,-0.75
+black (test_unseen),test_unseen,all,10,200,0.8934,0.9325,12.32,10.99,-1.33
+black (test_unseen),test_unseen,all,20,200,0.9393,0.9848,6.35,5.36,-0.99
+black (test_unseen),test_unseen,all,all,800,0.8258,0.8579,,,
+pink (test_unseen_pink),test_unseen_pink,all,0,200,0.1816,0.2918,65.26,69.21,3.95
+pink (test_unseen_pink),test_unseen_pink,all,5,200,0.2833,0.4505,38.0,38.08,0.08
+pink (test_unseen_pink),test_unseen_pink,all,10,200,0.3433,0.5458,22.31,19.75,-2.57
+pink (test_unseen_pink),test_unseen_pink,all,20,200,0.3765,0.5992,9.72,7.32,-2.4
+pink (test_unseen_pink),test_unseen_pink,all,all,800,0.2962,0.4718,,,
