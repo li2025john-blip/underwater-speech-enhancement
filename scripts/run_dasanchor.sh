@@ -7,10 +7,12 @@ cd "$(dirname "$0")/.."
 source ~/cs230env/bin/activate
 S=whisper_lora_array_dasanchor_2k
 T=scripts/train_whisper_lora.py
-echo "=== fairness $(date)"
-python -u $T --section $S --fairness || { echo "FAIRNESS FAILED"; exit 1; }
-echo "=== pilot $(date)"
-python -u $T --section ${S}_pilot --train-limit 500 --max-steps 93 || { echo "PILOT FAILED"; exit 1; }
+if [ "${RESUME_FULL:-0}" != 1 ]; then     # RESUME_FULL=1: fairness and pilot already passed; train() resumes latest.pt
+  echo "=== fairness $(date)"
+  python -u $T --section $S --fairness || { echo "FAIRNESS FAILED"; exit 1; }
+  echo "=== pilot $(date)"
+  python -u $T --section ${S}_pilot --train-limit 500 --max-steps 93 || { echo "PILOT FAILED"; exit 1; }
+fi
 echo "=== full run $(date)"
 python -u $T --section $S || { echo "FULL FAILED"; exit 1; }
 echo "=== controls $(date)"
