@@ -1,0 +1,5 @@
+{
+ "audio_from": "rx_h0copy",
+ "recognizer": "whisper_lora_array_2k_s3",
+ "checkpoint": "checkpoints/whisper_lora_array_2k_s3/best_wer.pt"
+}

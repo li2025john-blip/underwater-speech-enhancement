@@ -781,3 +781,30 @@ Paired differences (dasanchor − other; * = CI excludes 0):
   - **The individual hydrophones are not used**, which confirms the laptop's val finding on test.
 - **vs feoff:** significant only at unseen 0 dB (−1.0*). Otherwise −2.4 to +0.7, not significant.
 - **vs `cascade_m4a`:** the cascade is better at all 8 points, significantly at unseen 0 dB (+3.6*) and 5 dB (+1.8*).
+
+### KEY comparison over 3 seeds (overnight 2a): `demucs_m4_aligned → whisper_lora_cascade_m4a_2k` vs `delay_and_sum → whisper_lora_enc_das_2k`
+
+Seeds 230 (original; cascade trained on AWS), 231 (`_s2`) and 232 (`_s3`); the cascade seeds 231/232 were trained on the laptop.
+Val checks: cascade 20.53 / 20.37 (laptop 20.56 / 20.37); enc_das 21.15 / 21.55 (laptop 21.26 / 21.50).
+
+| split | SNR | cascade_m4a: mean ± SD | DAS + enc_das: mean ± SD | cascade − DAS: mean (per seed 230, 231, 232) |
+|---|---|---|---|---|
+| test_seen | 0 | 48.4 ± 0.5 | 50.6 ± 1.8 | −2.2 (−1.1, −0.7, **−4.7**) |
+| test_seen | 5 | 26.9 ± 0.6 | 28.5 ± 0.3 | −1.6 (−1.3, −1.5, −2.0) |
+| test_seen | 10 | 14.6 ± 0.6 | 15.7 ± 0.2 | −1.0 (**−1.7**, −0.6, −0.9) |
+| test_seen | 20 | 7.8 ± 0.2 | 7.7 ± 0.4 | +0.0 (+0.0, −0.1, +0.2) |
+| test_unseen | 0 | 33.4 ± 0.5 | 38.0 ± 0.3 | **−4.6** (**−4.5, −3.9, −5.5**) |
+| test_unseen | 5 | 17.7 ± 0.2 | 19.8 ± 0.7 | **−2.1** (**−2.1, −2.7, −1.6**) |
+| test_unseen | 10 | 9.7 ± 0.4 | 10.7 ± 0.6 | −1.0 (−0.2, **−1.8**, −0.9) |
+| test_unseen | 20 | 5.4 ± 0.1 | 5.7 ± 0.1 | −0.3 (−0.5, −0.1, −0.3) |
+
+Bold per-seed values: the paired 95% CI excludes 0 for that seed. SD is over the three seeds.
+- **The cascade's advantage on the held-out family at 0 and 5 dB holds on every seed** (each seed significant).
+  The 3-seed mean differences are −4.6 and −2.1 points. They are 9 and 3 times the larger seed SD.
+- test_seen: lower on average at 0/5/10 dB (−2.2, −1.6, −1.0). Per seed this is significant only at 2 of 12 points.
+  There is no difference at 20 dB.
+- **The cascade is never significantly worse,** at any seed and any point.
+- **Caveats:**
+  - Adapter type: encoder + decoder (cascade) vs encoder-only (enc_das). The matched single-seed comparison
+    (`DAS + whisper_lora_das_2k`, above) gives the same pattern (unseen 0 dB −3.2*).
+  - The `demucs_m4_aligned` alignment was designed after seeing test_unseen.
