@@ -26,13 +26,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-from src.enhance import delay_and_sum, peak_guard, wiener_filter  # noqa: E402
+from src.enhance import align_channels, delay_and_sum, peak_guard, wiener_filter  # noqa: E402
 
 METHODS = ["raw", "wiener", "demucs_zeroshot", "demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr",
            "demucs_film_noise", "demucs_film_noise_mismatch",
-           "raw_h1", "raw_h2", "raw_h3", "delay_and_sum", "demucs_m4"]
+           "raw_h1", "raw_h2", "raw_h3", "delay_and_sum", "demucs_m4",
+           "demucs_m4_aligned"]
 RAW_H = {"raw_h1": 1, "raw_h2": 2, "raw_h3": 3}                # hydrophone k unchanged (raw = h0)
-M4 = ("demucs_m4",)                                            # P3a: all 4 hydrophones in
+M4 = ("demucs_m4", "demucs_m4_aligned")                       # P3a: all 4 hydrophones in
+ALIGNED = ("demucs_m4_aligned",)                               # channels aligned onto h0 first (align_channels)
 FILM = ("demucs_film_noise", "demucs_film_noise_mismatch")     # P1b: conditioned on a _gap
 FINETUNED = ("demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr") + FILM + M4
 _DEMUCS = {}
@@ -79,6 +81,8 @@ def enhance(method, x, gap, cfg):
         import torch
 
         d = _demucs(cfg, method)
+        if method in ALIGNED:
+            x = align_channels(x, cfg["audio"]["fs"], cfg["baselines"]["align"])
         cond = [torch.from_numpy(gap).float()[None].to(d["dev"])] if method in FILM else []
         with torch.no_grad():
             inp = torch.from_numpy(np.ascontiguousarray(x.T if x.ndim == 2 else x[None])).float()[None]

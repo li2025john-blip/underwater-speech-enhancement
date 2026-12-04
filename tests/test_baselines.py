@@ -268,3 +268,57 @@ def test_demucs_m4_feeds_all_four_channels(tmp_path):
     baselines._DEMUCS.clear()
     y1, _ = sf.read(out / "demucs_m4" / "test_seen" / f"{rows[0]['id']}.flac")
     assert np.abs(y1 - y0).max() > 1e-3
+
+
+# --- demucs_m4_aligned: per-utterance lag + complex phase alignment onto hydrophone 0 ----------
+
+def test_align_channels_recovers_lag_phase_and_sign_flip():
+    from src.enhance import align_channels
+    x = _analytic_copies([0, 7, -12, 25], [0, np.pi, 2.5, -np.pi + 0.2])
+    al = align_channels(x, FS, CFG["baselines"]["align"])
+    assert al.shape == x.shape
+    core = slice(400, -400)
+    np.testing.assert_array_equal(al[:, 0], x[:, 0])
+    for k in range(1, 4):
+        assert np.corrcoef(al[core, k], x[core, 0])[0, 1] > 0.99
+
+
+def test_align_channels_identical_is_identity():
+    from src.enhance import align_channels
+    x = np.repeat(0.1 * speechlike(FS)[:, None], 4, axis=1)
+    np.testing.assert_allclose(align_channels(x, FS, CFG["baselines"]["align"]), x, atol=1e-6)
+
+
+def test_das_handles_alternating_polarity():
+    from src.enhance import delay_and_sum
+    x = _analytic_copies([0, 0, 0, 0], [0, np.pi, 0, np.pi])          # black-array pattern
+    y = delay_and_sum(x, FS, CFG["baselines"]["das"])
+    core = slice(400, -400)
+    assert np.corrcoef(y[core], x[core, 0])[0, 1] > 0.99 and np.std(y[core]) > 0.9 * np.std(x[core, 0])
+
+
+@needs_dns64
+def test_demucs_m4_aligned_is_invariant_to_channel_polarity(tmp_path):
+    import copy
+    import torch
+    from denoiser import pretrained
+    import baselines
+    from train_demucs import widen_first_conv
+    ck = tmp_path / "m4.pt"
+    torch.save({"model": widen_first_conv(pretrained.dns64(), 4).state_dict(), "epoch": 1}, ck)
+    cfg = copy.deepcopy(CFG)
+    cfg["baselines"]["finetuned"] = {"demucs_m4_aligned": str(ck)}
+    data, rows = make_split(tmp_path)
+    out = tmp_path / "outputs"
+    baselines._DEMUCS.clear()
+    baselines.run_method("demucs_m4_aligned", "test_seen", cfg, data, out)
+    y0, _ = sf.read(out / "demucs_m4_aligned" / "test_seen" / f"{rows[0]['id']}.flac")
+    p = data / "test_seen" / rows[0]["rx_path"]
+    x, _ = sf.read(p)
+    x[:, 1] *= -1
+    x[:, 3] *= -1
+    sf.write(p, x, FS, subtype="PCM_16")
+    baselines.run_method("demucs_m4_aligned", "test_seen", cfg, data, out, force=True)
+    baselines._DEMUCS.clear()
+    y1, _ = sf.read(out / "demucs_m4_aligned" / "test_seen" / f"{rows[0]['id']}.flac")
+    assert np.abs(y1 - y0).max() < 2e-3

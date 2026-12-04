@@ -81,3 +81,24 @@ def delay_and_sum(x, fs, dc):
             acc[s:s + seg] += win * ak[s:s + seg] * np.exp(1j * phi)
         out += np.real(acc[pad:pad + t])
     return out / m
+
+
+def align_channels(x, fs, ac):
+    """(T, M) received audio -> (T, M) with each channel k aligned onto hydrophone 0: shifted by the
+    integer lag and rotated by the single complex phase of the analytic cross-correlation peak
+    (|lag| <= ac["max_lag_ms"], peak chosen by magnitude, so a polarity flip is a phase of pi).
+    Channel 0 is returned unchanged. Per utterance; no learned or tuned parameters."""
+    from scipy.signal import correlate, correlation_lags, hilbert
+
+    x = np.asarray(x, dtype=np.float64)
+    t, m = x.shape
+    a = hilbert(x, axis=0)
+    max_lag = int(round(ac["max_lag_ms"] * fs / 1000))
+    lags = correlation_lags(t, t, mode="full")
+    ok = np.abs(lags) <= max_lag
+    out = x.copy()
+    for k in range(1, m):
+        c = correlate(a[:, 0], a[:, k], mode="full", method="fft")[ok]
+        i = int(np.argmax(np.abs(c)))
+        out[:, k] = np.real(_shift(a[:, k], int(lags[ok][i])) * np.exp(1j * np.angle(c[i])))
+    return out
