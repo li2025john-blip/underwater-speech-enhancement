@@ -42,3 +42,12 @@ def test_markdown_cells():
     rows = [row("raw", "test_seen", 0, .74, .70, .78), row("m", "test_seen", 0, .30), row("m_s2", "test_seen", 0, .32)]
     md = rt.to_markdown(rt.final_rows(rows))
     assert "74.0 [70.0, 78.0]" in md and "31.0 ± 1.4 (n=2)" in md
+
+
+def test_ablation_markdown_follows_stages_and_skips_missing():
+    rows = [row("raw", sp, s, .5) for sp in rt.SPLITS for s in (0, 20)]
+    rows += [row("delay_and_sum", sp, s, .4) for sp in rt.SPLITS for s in (0, 20)]
+    md = rt.ablation_markdown(rt.final_rows(rows))
+    assert md.index("raw") < md.index("delay_and_sum")
+    assert "whisper_lora_fusion" not in md            # not scored -> no row
+    assert "| seen 0 |" not in md and "50.0 [48.0, 52.0]" in md
