@@ -840,3 +840,52 @@ Seed-by-seed paired comparisons (count of the 8 points with a CI excluding 0, pe
   - On every seed, the array model's gain comes from the other hydrophones, not from its added parameters.
 - Seed SDs are mostly 0.2–1.0 points. They are larger at 0 dB, where a few long hallucinated hypotheses move
   corpus WER (h0copy seen 0 dB: ± 4.4; enc_2k unseen 0 dB: ± 2.4).
+
+### `whisper_lora_array_v2_2k` (overnight 2d; laptop handoff, scored on AWS)
+
+The dasanchor design plus the user's three front-end changes:
+- shared normalization;
+- ±5-frame Conv1d context;
+- gated per-frame softmax selection over the 5 sources (the gate opened to 0.73 in training).
+
+Input `rx_das`, seed 230. Val checks:
+- the model: 19.88% (laptop 19.88%);
+- feoff: 21.66% (laptop 21.66%);
+- das123: 21.20% (laptop 21.20%).
+
+Method name `whisper_lora_array_v2_2k`; the README suggested `delay_and_sum+whisper_lora_array_v2_2k`, renamed for consistency with dasanchor.
+
+| split | SNR | dasanchor | **array_v2** | das123 control | feoff control | DAS + enc_das_2k | m4_aligned + cascade_m4a_2k |
+|---|---|---|---|---|---|---|---|
+| test_seen | 0 | 50.6 | **44.4** | 52.5 | 51.3 | 49.4 | 48.2 |
+| test_seen | 5 | 28.3 | **24.7** | 28.0 | 29.7 | 28.8 | 27.5 |
+| test_seen | 10 | 15.1 | **13.1** | 15.9 | 16.4 | 15.7 | 14.0 |
+| test_seen | 20 | 8.4 | 8.3 | 7.7 | 8.0 | **7.5** | **7.5** |
+| test_unseen | 0 | 37.1 | 36.7 | 37.5 | 37.0 | 38.0 | **33.5** |
+| test_unseen | 5 | 19.7 | 19.6 | 20.2 | 19.8 | 19.9 | **17.9** |
+| test_unseen | 10 | 10.8 | 11.2 | 11.3 | 11.2 | 10.4 | **10.2** |
+| test_unseen | 20 | 5.7 | 5.4 | 5.5 | **5.3** | 5.8 | 5.4 |
+
+Paired differences (array_v2 − other; * = CI excludes 0):
+
+| vs | seen 0 | seen 5 | seen 10 | seen 20 | unseen 0 | unseen 5 | unseen 10 | unseen 20 |
+|---|---|---|---|---|---|---|---|---|
+| dasanchor | −6.2* | −3.6* | −2.0* | −0.1 | −0.4 | −0.1 | +0.3 | −0.3 |
+| DAS + enc_das_2k | −5.0* | −4.1* | −2.6* | +0.8 | −1.3 | −0.3 | +0.8* | −0.4 |
+| das123 control | −8.1* | −3.3* | −2.8* | +0.6 | −0.8 | −0.6 | −0.1 | −0.1 |
+| feoff control | −7.0* | −4.9* | −3.3* | +0.3 | −0.4 | −0.2 | +0.0 | +0.1 |
+| m4_aligned + cascade_m4a_2k | −3.9* | −2.7* | −0.9 | +0.8 | **+3.2*** | **+1.7*** | +1.0 | +0.1 |
+
+- **On the training families (test_seen), array_v2 is the best system scored so far** at 0/5/10 dB: 44.4 / 24.7 / 13.1.
+  - It beats dasanchor, `DAS + enc_das_2k` and the m4_aligned cascade significantly at 0 and 5 dB.
+- **On the held-out family (test_unseen) the gain disappears.**
+  - It is tied with dasanchor and `DAS + enc_das_2k`, and its controls change nothing.
+  - It is significantly worse than the m4_aligned cascade at 0 and 5 dB.
+- **The controls explain the split:**
+  - On test_seen, removing the hydrophones (das123) costs up to 8.1 points and turning the front end off costs up to 7.0.
+  - On test_unseen, both cost ≤ 0.8 and are not significant.
+  - **The learned hydrophone selection works on the arrays it was trained on and does not transfer to the held-out array.**
+    The model then falls back to delay-and-sum + adapter behaviour.
+  - This fits the earlier finding that the black array differs (alternating polarity, a different geometry).
+    The log-mel inputs are polarity-invariant, so the cause is more likely the geometry or the channel statistics. This was not tested.
+- Single seed. The val gain over dasanchor was 0.73, below the user's 1.0-point fusion bar, so fusion used the dasanchor branch.

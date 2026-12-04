@@ -1,0 +1,5 @@
+{
+ "audio_from": "rx_aligned",
+ "recognizer": "whisper_lora_cbf_2k_winit",
+ "checkpoint": "checkpoints/whisper_lora_cbf_2k/best_wer.pt"
+}
