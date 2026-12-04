@@ -448,3 +448,41 @@ input distribution.
     elsewhere.
 - So with the adapter trained on raw h0, the training-free beamformer is a better front end than the
   trained 4-channel enhancer at low SNR.
+
+### Cascade-trained LoRA on the aligned enhancer (`whisper_lora_cascade_m4a_2k`, AWS)
+- **What ran:** the `whisper_lora_2k` recipe, unchanged:
+  - encoder + decoder LoRA, r 16, α 32, dropout 0.05, q/k/v/out + fc1/fc2;
+  - AdamW 5e-4, 100 warmup steps, cosine to 5e-5, batch 16, gradient checkpointing, **bf16**,
+    3 epochs = 372 steps;
+  - 1999 train utterances (1 align_fail excluded).
+- **The only difference is the input:** `demucs_m4_aligned`'s outputs for train and val, written by
+  `baselines.py --outputs data/scratch/m4a`, and its existing test outputs for scoring.
+- **bf16 on the T4:** emulated, 1.6 vs 8.1 utt/s for fp16. It was kept anyway so the settings stay
+  identical; the trainer has no loss scaling for fp16. Training took 1 h 13 min (tmux
+  `lora_cascade_m4a`).
+- **Fairness check:** with the adapter disabled, all 200 enhanced-val hypotheses are identical to
+  plain Whisper (22.85%).
+- **Val WER:** 21.12% at step 124, **20.37% at step 248 (`best_wer.pt`)**, 25.60% at step 372.
+  Curves: `train_curves_whisper_lora_cascade_m4a_2k.png`.
+- **Alignment caveat:** the alignment step in the input was designed after observing test_unseen.
+
+| split | SNR | whisper_lora_2k (raw) | demucs_m4_aligned + lora_2k | DAS + lora_2k | **demucs_m4_aligned + cascade_m4a_2k** |
+|---|---|---|---|---|---|
+| test_seen | 0 | 64.2 | 53.0 | 50.3 | **48.2** |
+| test_seen | 5 | 37.6 | 29.4 | **27.1** | 27.5 |
+| test_seen | 10 | 21.0 | 16.3 | 15.0 | **14.0** |
+| test_seen | 20 | 8.7 | 7.6 | **7.3** | 7.5 |
+| test_unseen | 0 | 53.2 | 38.9 | 36.7 | **33.5** |
+| test_unseen | 5 | 28.2 | 20.4 | 18.4 | **17.9** |
+| test_unseen | 10 | 15.9 | 11.0 | 11.1 | **10.2** |
+| test_unseen | 20 | 6.7 | 5.5 | 6.2 | **5.4** |
+
+- **vs the same cascade without retraining** (`demucs_m4_aligned + whisper_lora_2k`): lower at all 8
+  points.
+  - Significant at seen 0/10 dB (−4.8, −2.3) and unseen 0/5 dB (−5.5, −2.6).
+  - **Retraining the adapter on the enhancer's output pays off.**
+- **vs `delay_and_sum + whisper_lora_2k`:** lower at 6 of 8 points, but significant only at
+  test_unseen 0 dB (−3.2 [−5.5, −1.0]). Otherwise tied.
+- **vs `whisper_lora_2k` on raw:** significant at all 8 points (0 dB: −16.0 seen, −19.7 unseen).
+- **vs `demucs_m4_aligned` alone:** significant at 6 of 8 points.
+- **vs raw:** significant at all 8 points (0 dB: −25.8 seen, −38.7 unseen).

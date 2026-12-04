@@ -1,0 +1,5 @@
+{
+ "audio_from": "demucs_m4_aligned",
+ "recognizer": "whisper_lora_cascade_m4a_2k",
+ "checkpoint": "checkpoints/whisper_lora_cascade_m4a_2k/best_wer.pt"
+}
