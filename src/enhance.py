@@ -36,3 +36,48 @@ def wiener_filter(x, noise, wc, fs=16000):
     _, y = istft(S, **kw)
     y = y[:len(x)]
     return np.pad(y, (0, len(x) - len(y))) if len(y) < len(x) else y
+
+
+def _shift(v, lag):
+    """out[m] = v[m - lag], zero-filled."""
+    out = np.zeros_like(v)
+    if lag >= 0:
+        out[lag:] = v[:len(v) - lag]
+    else:
+        out[:lag] = v[-lag:]
+    return out
+
+
+def delay_and_sum(x, fs, dc):
+    """(T, M) received audio -> (T,) phase-aligned delay-and-sum onto hydrophone 0.
+
+    Each channel k is shifted by the integer lag (|lag| <= dc["max_lag_ms"]) maximizing the
+    |cross-correlation| of the analytic signals with channel 0, then its carrier phase is aligned to
+    channel 0 per dc["segment_s"] segment (angle of sum a0 * conj(ak), 50% periodic-Hann overlap-add),
+    and the channels are averaged. The channels are SSB-downconverted audio whose carrier phase differs
+    between hydrophones and drifts, so a plain delay sum would partly cancel."""
+    from scipy.signal import correlate, correlation_lags, hilbert
+
+    x = np.asarray(x, dtype=np.float64)
+    t, m = x.shape
+    a = hilbert(x, axis=0)
+    ref = a[:, 0]
+    max_lag = int(round(dc["max_lag_ms"] * fs / 1000))
+    seg = int(round(dc["segment_s"] * fs))
+    hop = seg // 2
+    win = np.hanning(seg + 1)[:-1]                       # periodic: 50% overlaps sum to 1
+    pad = seg
+    refp = np.pad(ref, (pad, pad))
+    out = x[:, 0].copy()
+    for k in range(1, m):
+        c = correlate(ref, a[:, k], mode="full", method="fft")
+        lags = correlation_lags(t, t, mode="full")
+        ok = np.abs(lags) <= max_lag
+        lag = int(lags[ok][np.argmax(np.abs(c[ok]))])
+        ak = np.pad(_shift(a[:, k], lag), (pad, pad))
+        acc = np.zeros(len(ak), dtype=complex)
+        for s in range(0, len(ak) - seg + 1, hop):
+            phi = np.angle(np.sum(refp[s:s + seg] * np.conj(ak[s:s + seg])))
+            acc[s:s + seg] += win * ak[s:s + seg] * np.exp(1j * phi)
+        out += np.real(acc[pad:pad + t])
+    return out / m

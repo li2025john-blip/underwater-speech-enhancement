@@ -148,6 +148,10 @@ baselines:                  # scripts/baselines.py (CLAUDE.md Block 2); outputs 
     demucs_asr: checkpoints/demucs_asr/best_wer.pt             # P1a full run, lowest val WER (all 200)
     demucs_film_noise: checkpoints/demucs_film_noise/best_wer.pt           # P1b full run, lowest val WER
     demucs_film_noise_mismatch: checkpoints/demucs_film_noise/best_wer.pt  # same model, donor gaps
+    demucs_m4: checkpoints/demucs_m4/best_wer.pt               # P3a (laptop): all 4 hydrophones in, val WER 23.39%
+  das:                      # delay_and_sum baseline (src/enhance.py): integer lag + per-segment carrier phase onto h0
+    max_lag_ms: 10.0        # inter-hydrophone lag search range
+    segment_s: 0.25         # carrier-phase alignment segment (phase drifts 100-300 deg per 250 ms)
   mismatch_seed: 2311       # P1b mismatched-probe control: donor gap from a different utterance (baselines.py)
 
 train:                      # scripts/train_demucs.py (CLAUDE.md Block 3): full fine-tuning of dns64

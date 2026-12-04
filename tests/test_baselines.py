@@ -207,3 +207,64 @@ def test_film_methods_use_own_vs_donor_gap(tmp_path):
     assert a.shape == b.shape and np.abs(a - b).max() > 1e-3
     donors = list(csv.DictReader(open(out / "demucs_film_noise_mismatch" / "test_seen" / "donors.csv")))
     assert len(donors) == 3 and all(r["id"] != r["donor_id"] for r in donors)
+
+
+# --- P3a scoring: 4-channel demucs_m4, hydrophone k, delay-and-sum ----------------------------
+
+def test_raw_hk_is_hydrophone_k(tmp_path):
+    from baselines import run_method
+    data, rows = make_split(tmp_path)
+    run_method("raw_h2", "test_seen", CFG, data, tmp_path / "outputs")
+    y, _ = sf.read(tmp_path / "outputs" / "raw_h2" / "test_seen" / f"{rows[0]['id']}.flac")
+    x, _ = sf.read(data / "test_seen" / rows[0]["rx_path"])
+    np.testing.assert_array_equal(y, x[:, 2])
+
+
+def _analytic_copies(lags, phases, n=3 * FS):
+    from scipy.signal import hilbert
+    a = hilbert(0.1 * speechlike(n + 200, seed=4))
+    chans = [np.real(np.roll(a, l) * np.exp(1j * p))[100:100 + n] for l, p in zip(lags, phases)]
+    return np.stack(chans, axis=1)
+
+
+def test_das_identical_channels_returns_input():
+    from src.enhance import delay_and_sum
+    x = np.repeat(0.1 * speechlike(2 * FS)[:, None], 4, axis=1)
+    np.testing.assert_allclose(delay_and_sum(x, FS, CFG["baselines"]["das"]), x[:, 0], atol=1e-6)
+
+
+def test_das_recovers_lagged_phase_rotated_copies():
+    from src.enhance import delay_and_sum
+    x = _analytic_copies([0, 7, -12, 25], [0, 1.0, 2.5, -2.0])
+    y = delay_and_sum(x, FS, CFG["baselines"]["das"])
+    assert y.shape == (len(x),)
+    core = slice(400, -400)
+    assert np.corrcoef(y[core], x[core, 0])[0, 1] > 0.99
+    plain = x.mean(axis=1)                                    # unaligned sum partly cancels
+    assert np.corrcoef(plain[core], x[core, 0])[0, 1] < 0.9
+
+
+@needs_dns64
+def test_demucs_m4_feeds_all_four_channels(tmp_path):
+    import copy
+    import torch
+    from denoiser import pretrained
+    import baselines
+    from train_demucs import widen_first_conv
+    ck = tmp_path / "m4.pt"
+    torch.save({"model": widen_first_conv(pretrained.dns64(), 4).state_dict(), "epoch": 1}, ck)
+    cfg = copy.deepcopy(CFG)
+    cfg["baselines"]["finetuned"] = {"demucs_m4": str(ck)}
+    data, rows = make_split(tmp_path)
+    out = tmp_path / "outputs"
+    baselines._DEMUCS.clear()
+    baselines.run_method("demucs_m4", "test_seen", cfg, data, out)
+    y0, _ = sf.read(out / "demucs_m4" / "test_seen" / f"{rows[0]['id']}.flac")
+    x, _ = sf.read(data / "test_seen" / rows[0]["rx_path"])
+    assert y0.shape == (len(x),)
+    x[:, 3] = 0.3 * np.random.default_rng(9).standard_normal(len(x))   # change only hydrophone 3
+    sf.write(data / "test_seen" / rows[0]["rx_path"], x, FS, subtype="PCM_16")
+    baselines.run_method("demucs_m4", "test_seen", cfg, data, out, force=True)
+    baselines._DEMUCS.clear()
+    y1, _ = sf.read(out / "demucs_m4" / "test_seen" / f"{rows[0]['id']}.flac")
+    assert np.abs(y1 - y0).max() > 1e-3

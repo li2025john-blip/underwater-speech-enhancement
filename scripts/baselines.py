@@ -26,12 +26,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-from src.enhance import peak_guard, wiener_filter  # noqa: E402
+from src.enhance import delay_and_sum, peak_guard, wiener_filter  # noqa: E402
 
 METHODS = ["raw", "wiener", "demucs_zeroshot", "demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr",
-           "demucs_film_noise", "demucs_film_noise_mismatch"]
+           "demucs_film_noise", "demucs_film_noise_mismatch",
+           "raw_h1", "raw_h2", "raw_h3", "delay_and_sum", "demucs_m4"]
+RAW_H = {"raw_h1": 1, "raw_h2": 2, "raw_h3": 3}                # hydrophone k unchanged (raw = h0)
+M4 = ("demucs_m4",)                                            # P3a: all 4 hydrophones in
 FILM = ("demucs_film_noise", "demucs_film_noise_mismatch")     # P1b: conditioned on a _gap
-FINETUNED = ("demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr") + FILM
+FINETUNED = ("demucs_ft_wer", "demucs_ft_loss", "demucs_ft_run1", "demucs_asr") + FILM + M4
 _DEMUCS = {}
 
 
@@ -46,6 +49,9 @@ def _demucs(cfg, method):
             model = film_model(cfg)
         else:
             model = getattr(pretrained, cfg["baselines"]["demucs_model"])()
+        if method in M4:
+            from train_demucs import widen_first_conv
+            model = widen_first_conv(model, 4)
         if method in FINETUNED:
             from train_demucs import LevelTied
             ck = Path(cfg["baselines"]["finetuned"][method])
@@ -67,13 +73,16 @@ def enhance(method, x, gap, cfg):
         return x
     if method == "wiener":
         return wiener_filter(x, gap, cfg["baselines"]["wiener"], cfg["audio"]["fs"])
+    if method == "delay_and_sum":
+        return delay_and_sum(x, cfg["audio"]["fs"], cfg["baselines"]["das"])
     if method == "demucs_zeroshot" or method in FINETUNED:
         import torch
 
         d = _demucs(cfg, method)
         cond = [torch.from_numpy(gap).float()[None].to(d["dev"])] if method in FILM else []
         with torch.no_grad():
-            y = d["model"](torch.from_numpy(x).float()[None, None].to(d["dev"]), *cond)[0, 0].cpu().numpy()
+            inp = torch.from_numpy(np.ascontiguousarray(x.T if x.ndim == 2 else x[None])).float()[None]
+            y = d["model"](inp.to(d["dev"]), *cond)[0, 0].cpu().numpy()
         if len(y) != len(x):
             raise ValueError(f"demucs output length {len(y)} != input length {len(x)}")
         return y.astype(np.float64)
@@ -117,9 +126,10 @@ def run_method(method, split, cfg, data_root, outputs_root, force=False):
         path = out / f"{m['id']}.flac"
         if path.exists() and not force:
             continue
-        x = sf.read(src / m["rx_path"])[0][:, h]
+        rx = sf.read(src / m["rx_path"])[0]
+        x = rx if method in M4 or method == "delay_and_sum" else rx[:, RAW_H.get(method, h)]
         gap = sf.read(src / gap_of[m["id"]])[0][:, h] if method == "wiener" or method in FILM else None
-        y = x if method == "raw" else peak_guard(enhance(method, x, gap, cfg), cfg["audio"]["max_peak"])
+        y = x if method == "raw" or method in RAW_H else peak_guard(enhance(method, x, gap, cfg), cfg["audio"]["max_peak"])
         tmp = path.with_name(path.name + ".partial")
         sf.write(tmp, y, cfg["audio"]["fs"], subtype=cfg["audio"]["subtype"], format="FLAC")
         os.replace(tmp, path)
