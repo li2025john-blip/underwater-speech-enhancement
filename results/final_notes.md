@@ -749,3 +749,35 @@ Aligned 4 hydrophones → Whisper STFT → per-frame Transformer over 4 tokens (
 ### Queue end
 Every item finished by 03:40 PT: no GPU errors, no resumes, and nothing started near the 06:45 cutoff. whisper_lora_enc_das_v2 (the original item 6) was
 not run, because the user replaced it. No training ran after 03:40.
+
+### `whisper_lora_array_dasanchor_2k`, seed 230 (overnight 2c; laptop handoff, scored on AWS)
+
+The array_das design, but with the front end's residual added to the **delay-and-sum** log-mel (anchor = input 4).
+At initialization the model is exactly delay_and_sum → plain small.en. Val 20.69% (laptop 20.61%).
+The `_feoff` control first crashed with a KeyError; it was rerun after a fix, val 21.80% (laptop 21.85%).
+
+| split | SNR | array_das_2k (anchor h0) | **dasanchor** | das123 control | feoff control | DAS + enc_das_2k | m4_aligned + cascade_m4a_2k |
+|---|---|---|---|---|---|---|---|
+| test_seen | 0 | 55.6 | 50.6 | 50.4 | 53.0 | 49.4 | **48.2** |
+| test_seen | 5 | 33.6 | 28.3 | 28.2 | 27.8 | 28.8 | **27.5** |
+| test_seen | 10 | 18.1 | 15.1 | 15.4 | 15.7 | 15.7 | **14.0** |
+| test_seen | 20 | 8.7 | 8.4 | 8.4 | 7.7 | **7.5** | **7.5** |
+| test_unseen | 0 | 46.5 | 37.1 | 37.1 | 38.1 | 38.0 | **33.5** |
+| test_unseen | 5 | 26.3 | 19.7 | 19.9 | 20.0 | 19.9 | **17.9** |
+| test_unseen | 10 | 14.3 | 10.8 | 10.8 | 10.7 | 10.4 | **10.2** |
+| test_unseen | 20 | 7.0 | 5.7 | 5.8 | 5.7 | 5.8 | **5.4** |
+
+Controls:
+- **das123:** hydrophones 1–3 are replaced by copies of delay-and-sum.
+- **feoff:** the front end is turned off; the trained adapter runs on mono delay-and-sum.
+
+Paired differences (dasanchor − other; * = CI excludes 0):
+- **vs `DAS + enc_das_2k` (key bar):** −0.9 to +1.2, none significant.
+  - **Tied:** the learned array front end anchored on delay-and-sum performs like delay-and-sum feeding an
+    adapter trained on it.
+- **vs `array_das_2k` (anchor h0):** significant at 7 of 8 points (0 dB: −5.0 seen, −9.4 unseen).
+  - **Moving the anchor is what matters.**
+- **vs das123:** |Δ| ≤ 0.2 everywhere, none significant.
+  - **The individual hydrophones are not used**, which confirms the laptop's val finding on test.
+- **vs feoff:** significant only at unseen 0 dB (−1.0*). Otherwise −2.4 to +0.7, not significant.
+- **vs `cascade_m4a`:** the cascade is better at all 8 points, significantly at unseen 0 dB (+3.6*) and 5 dB (+1.8*).
