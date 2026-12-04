@@ -486,3 +486,65 @@ input distribution.
 - **vs `whisper_lora_2k` on raw:** significant at all 8 points (0 dB: −16.0 seen, −19.7 unseen).
 - **vs `demucs_m4_aligned` alone:** significant at 6 of 8 points.
 - **vs raw:** significant at all 8 points (0 dB: −25.8 seen, −38.7 unseen).
+
+### Step 3: learned array front end and the delay-and-sum adapter (laptop handoffs, scored on AWS)
+
+Models (trained on the laptop; on AWS only scored, following each README):
+- **`whisper_lora_array_2k`**: Whisper small.en with an encoder LoRA and a small learned front end
+  (110,736 parameters) that takes **all 4 hydrophones of `_rx`**, attends across them per frame, and adds
+  a zero-initialized residual to hydrophone 0's log-mel. The log-mel is polarity-invariant, so the
+  black array's sign flips do not matter here. Original 2000 utterances, seed 230.
+- **`delay_and_sum + whisper_lora_enc_das_2k`**: an encoder-only LoRA trained on the delay-and-sum output,
+  scored on the delay-and-sum test outputs.
+- **`whisper_lora_array_2k_h0copy`**: the same array model with hydrophone 0 copied into all 4 inputs
+  (control, evaluation only).
+
+Val checks: array_2k 25.33% (laptop 25.25%); enc_das_2k 20.80% (laptop 20.77%). Both are within 0.5.
+
+| split | SNR | enc_2k (h0) | array_2k | array_2k h0copy | DAS + enc_2k | DAS + enc_das_2k | m4_aligned + cascade_m4a_2k |
+|---|---|---|---|---|---|---|---|
+| test_seen | 0 | 64.5 | 57.8 | 66.5 | 53.7 | 49.4 | **48.2** |
+| test_seen | 5 | 36.9 | 32.3 | 38.8 | 27.7 | 28.8 | **27.5** |
+| test_seen | 10 | 21.5 | 18.1 | 21.6 | 16.2 | 15.7 | **14.0** |
+| test_seen | 20 | 8.9 | 8.2 | 8.9 | 7.9 | **7.5** | **7.5** |
+| test_unseen | 0 | 51.8 | 46.7 | 53.3 | 37.4 | 38.0 | **33.5** |
+| test_unseen | 5 | 28.9 | 25.9 | 29.3 | 19.3 | 19.9 | **17.9** |
+| test_unseen | 10 | 16.0 | 14.1 | 16.3 | 11.5 | 10.4 | **10.2** |
+| test_unseen | 20 | 7.1 | 6.7 | 6.8 | 6.1 | 5.8 | **5.4** |
+
+Paired differences (points, 95% CI; * = CI excludes 0):
+- **Key comparison, `array_2k` − `DAS + enc_das_2k`:** +8.4* / +3.5* / +2.4* / +0.6 (seen, 0/5/10/20 dB);
+  +8.7* / +6.0* / +3.7* / +0.9* (unseen).
+  - **The learned array front end is clearly worse than classical delay-and-sum feeding an adapter.**
+  - It is significant at 7 of 8 points.
+- **`array_2k` − `enc_2k`:** −6.7* / −4.7* / −3.4* / −0.7* seen; −5.1* / −3.0* / −1.9* / −0.4 unseen.
+  - The extra hydrophones help over a mono adapter.
+- **`array_2k` − `array_2k_h0copy`:** −8.7* / −6.5* / −3.5* / −0.7* seen; −6.7* / −3.4* / −2.2* / −0.1 unseen.
+  - With h0 copied into every input, the model is worse than the mono enc_2k adapter.
+  - So the gain comes from the other hydrophones, not from the added parameters.
+- **`array_2k` − `demucs_m4`:** about 0 on seen; −54 to −70* on unseen.
+  - The log-mel front end does not suffer the polarity failure.
+- **`array_2k` − `demucs_m4_aligned`:** +4.1* / +1.0 / +1.7 / +0.9 seen; +6.0* / +4.4* / +3.4* / +0.9* unseen.
+- **`array_2k` − `best_single_hydrophone`:** −1.4 / +0.8 / +3.1* / +2.5* seen; −0.5 / +2.6* / +3.1* / +1.4* unseen.
+  - The oracle is optimistically biased; see the caveat in P3a.
+- **`DAS + enc_das_2k` − `DAS + enc_2k`** (the same input, an adapter trained on delay-and-sum vs on raw h0):
+  - −4.3 / +1.1 / −0.6 / −0.4 seen; +0.6 / +0.7 / −1.1* / −0.2 unseen.
+  - Training the adapter on delay-and-sum gives essentially nothing over the raw-trained adapter.
+  - The seen 0 dB CI is very wide ([−16.0, +2.5]), because a few long hallucinated hypotheses of
+    `DAS + enc_2k` dominate that cell.
+- **`DAS + enc_das_2k` − `enc_2k`:** significant at all 8 points (0 dB: −15.1 seen, −13.8 unseen).
+
+**KEY comparison (overnight 2a), `demucs_m4_aligned + whisper_lora_cascade_m4a_2k` − `delay_and_sum + whisper_lora_enc_das_2k`**, seed 230:
+
+| split | 0 dB | 5 dB | 10 dB | 20 dB |
+|---|---|---|---|---|
+| test_seen | −1.1 [−3.4, +1.2] | −1.3 [−2.9, +0.3] | **−1.7 [−2.9, −0.4]** | +0.0 [−0.7, +0.8] |
+| test_unseen | **−4.5 [−6.5, −2.5]** | **−2.1 [−3.6, −0.6]** | −0.2 [−1.2, +0.8] | −0.5 [−1.2, +0.2] |
+
+- The learned enhancer cascade wins significantly at 3 of 8 points, mostly at low SNR on the held-out
+  family, and is never significantly worse.
+- **Confounds:**
+  - Adapter type: cascade_m4a_2k is an **encoder + decoder** LoRA, and enc_das_2k is **encoder-only**.
+    The matched comparison is `whisper_lora_das_2k` (encoder + decoder on delay-and-sum), when it arrives.
+  - The m4_aligned alignment was designed after seeing test_unseen.
+  - Single seed on both sides; the cascade seeds will follow.
