@@ -808,3 +808,35 @@ Bold per-seed values: the paired 95% CI excludes 0 for that seed. SD is over the
   - Adapter type: encoder + decoder (cascade) vs encoder-only (enc_das). The matched single-seed comparison
     (`DAS + whisper_lora_das_2k`, above) gives the same pattern (unseen 0 dB −3.2*).
   - The `demucs_m4_aligned` alignment was designed after seeing test_unseen.
+
+### Seed repeats: `enc_2k`, `array_2k`, `enc_das_2k` (overnight 1; 3 seeds each)
+
+Seeds 230 (original), 231 (`_s2`) and 232 (`_s3`), trained on the laptop. Every val check is within 0.5 points of the laptop README:
+- enc_2k: 27.73 / 27.68;
+- array_2k: 25.36 / 24.49;
+- enc_das: 21.15 / 21.55.
+
+Test WER (%), mean ± SD over 3 seeds:
+
+| split | SNR | enc_2k (h0) | array_2k | array_2k h0copy | DAS + enc_das_2k |
+|---|---|---|---|---|---|
+| test_seen | 0 | 65.1 ± 0.6 | 56.8 ± 1.0 | 68.0 ± 4.4 | **50.6 ± 1.8** |
+| test_seen | 5 | 37.6 ± 0.7 | 32.0 ± 0.5 | 38.2 ± 0.5 | **28.5 ± 0.3** |
+| test_seen | 10 | 21.3 ± 0.3 | 17.9 ± 0.2 | 21.6 ± 0.3 | **15.7 ± 0.2** |
+| test_seen | 20 | 8.8 ± 0.3 | 8.3 ± 0.2 | 9.0 ± 0.1 | **7.7 ± 0.4** |
+| test_unseen | 0 | 53.4 ± 2.4 | 46.5 ± 1.1 | 53.7 ± 0.8 | **38.0 ± 0.3** |
+| test_unseen | 5 | 29.2 ± 0.8 | 26.2 ± 0.3 | 29.4 ± 0.4 | **19.8 ± 0.7** |
+| test_unseen | 10 | 15.7 ± 0.3 | 14.2 ± 0.2 | 16.1 ± 0.2 | **10.7 ± 0.6** |
+| test_unseen | 20 | 7.1 ± 0.1 | 6.9 ± 0.1 | 7.0 ± 0.2 | **5.7 ± 0.1** |
+
+Seed-by-seed paired comparisons (count of the 8 points with a CI excluding 0, per seed 230 / 231 / 232):
+- **`array_2k` − `DAS + enc_das_2k`:** worse at 7 / 7 / 7 of 8 points, never better.
+  - Per-seed differences at unseen 0 dB: +8.7, +9.7, +7.0.
+  - **The key step-3 conclusion is seed-robust:** a learned attention combiner of the 4 log-mels is clearly
+    worse than classical delay-and-sum feeding an adapter.
+- **`array_2k` − `enc_2k`:** better at 7 / 6 / 7 of 8 points (unseen 0 dB: −5.1, −8.8, −7.1).
+- **`DAS + enc_das_2k` − `enc_2k`:** better at 8 / 7 / 8 of 8 points (unseen 0 dB: −13.8, −18.4, −14.1).
+- **`array_2k` − `array_2k_h0copy`:** better at 7 / 7 / 7 of 8 points.
+  - On every seed, the array model's gain comes from the other hydrophones, not from its added parameters.
+- Seed SDs are mostly 0.2–1.0 points. They are larger at 0 dB, where a few long hallucinated hypotheses move
+  corpus WER (h0copy seen 0 dB: ± 4.4; enc_2k unseen 0 dB: ± 2.4).
