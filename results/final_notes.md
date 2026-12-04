@@ -573,3 +573,35 @@ hydrophones + encoder LoRA) may replace `whisper_lora_enc_das_v2` as item 2f.
   - The transcript-cache hash covers both files.
 - **Tables:** `scripts/report_tables.py` writes `final_table.csv` / `.md`. Multi-seed models are shown as
   mean ± SD; the CI columns are the original seed's.
+
+## Overnight queue (2026-12-04, laptop): log, deviations, rulings
+
+The laptop trains and hands off; AWS scores. No test set was read on the laptop. Every model below gets a
+fairness check, a reload check, val controls, val WER (best and mean of the 3 evaluations), and a hash-checked
+README handoff. Queue scripts: `scripts/run_dasanchor.sh`, `run_overnight_a.sh` / `_b.sh` / `_c.sh`. GPU failures
+resume from `latest.pt` at the last epoch boundary (`overnight_lib.sh: train_retry`), and no run starts after 06:45 PT.
+
+### Design calls made before the runs (array_v2, cbf)
+- **Shared normalization (array_v2), premise corrected:** Whisper's log-mel is absolute log10 power. The only
+  per-utterance step is the floor at max − 8, so separately computed log-mels already keep relative levels.
+  Implemented as specified: one common floor, the delay-and-sum anchor's. The anchor stays exactly Whisper's.
+  On real val examples the shared floor changes about 20% of each hydrophone's bins (`tests/test_array_frontend.py`).
+- **array_v2 gate learning rate:** the gate is one scalar initialized to 0. Adam moves a parameter about lr per step,
+  so at the front end's 1e-4 the gate could reach at most about 0.04 in 372 steps. It therefore has its own
+  parameter group, lr 1e-2, on the same schedule, with no weight decay (`array_frontend.gate_lr`).
+- **Item 6 replaced:** at the user's request (00:55), whisper_lora_cbf_2k replaces whisper_lora_enc_das_v2. The
+  delay-and-sum job on processed_v2 train was stopped at 5800/7138; its partial outputs stay in scratch, unused.
+- **cbf inputs:** `scripts/align_rx.py` writes per-utterance aligned 4-channel FLACs with demucs_m4_aligned's exact
+  `align_channels` call, to `data/scratch/aligned4`. 4 samples clipped in train and 0 in val. AWS needs the same
+  script on the test sets.
+
+### Item 1: whisper_lora_array_dasanchor_2k seeds 231 / 232 (handed off 01:15)
+| model (val WER, all 200) | best: mean ± SD over seeds 230/231/232 | mean of evaluations |
+|---|---|---|
+| whisper_lora_array_dasanchor_2k | 20.89 ± 0.26 (20.61 / 20.93 / 21.12) | 22.04 ± 0.50 |
+| delay_and_sum → whisper_lora_enc_das_2k | 21.18 ± 0.37 (20.77 / 21.26 / 21.50) | 22.22 ± 0.83 |
+
+- The 0.29-point gap is within the seed spread.
+- On every seed, replacing h1–h3 with delay-and-sum copies changes val WER by ≤ 0.14 points, so the hydrophones are not used.
+- Turning the front end off costs 1.2 / 6.3 / 0.3 points, depending on how much each seed's adapter relies on the front end's correction.
+- Neither seed run was interrupted, and both reloads reproduced exactly.
