@@ -122,12 +122,19 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     cache_dir = Path(outputs_root) / method / split
     # array recognizer: all hydrophones of {id}_rx.flac ("rx"), or hydrophone 0 copied to every channel ("rx_h0copy",
     # the control separating the extra hydrophones from the front end's added parameters)
-    multi = bool(run) and run["audio_from"] in ("rx", "rx_h0copy")
-    h0copy = multi and run["audio_from"] == "rx_h0copy"
+    # "rx_das*": the 4 hydrophones plus outputs/delay_and_sum/{id}.flac as a 5th channel (whisper_lora_array_das_2k,
+    # dasanchor); _dascopy: x[:, 4] = x[:, 0]; _h0copy: h0 into all 5; _das123: x[:, 1:4] = x[:, 4]
+    mode = run["audio_from"] if run else None
+    multi = mode in RX_MODES
+    das = multi and mode.startswith("rx_das")
     by_id = {m["id"]: m for m in meta}
     if multi:
         out = Path(data_root) / split
         path_of = {i: out / m["rx_path"] for i, m in by_id.items()}
+        das_of = {i: Path(outputs_root) / "delay_and_sum" / split / f"{i}.flac" for i in by_id} if das else {}
+        missing = [i for i, p in das_of.items() if not p.exists()]
+        if missing:
+            raise FileNotFoundError(f"{len(missing)} delay_and_sum outputs missing (e.g. {das_of[missing[0]]})")
     else:
         out = Path(outputs_root) / (run["audio_from"] if run else method) / split
         path_of = {i: out / f"{i}.flac" for i in by_id}
@@ -135,7 +142,8 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     if missing:
         raise FileNotFoundError(f"{len(missing)} of {len(meta)} outputs missing in {out} "
                                 f"(e.g. {path_of[missing[0]].name})")
-    sha = {i: hashlib.sha1(p.read_bytes()).hexdigest() for i, p in path_of.items()}
+    sha = {i: hashlib.sha1(p.read_bytes() + (das_of[i].read_bytes() if das else b"")).hexdigest()
+           for i, p in path_of.items()}
     clean_cache = {}
 
     def audio(i, all_channels=False):
@@ -143,8 +151,17 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
         x, f = sf.read(path_of[i], dtype="int16" if multi else "float64")
         if multi:
             x = x.astype(np.float32) / 32768.0           # as the array recognizer was trained and validated
-            if h0copy:
+            if das:
+                d = sf.read(das_of[i], dtype="int16")[0].astype(np.float32) / 32768.0
+                if len(d) != len(x):
+                    raise ValueError(f"{das_of[i]}: length {len(d)} != rx length {len(x)}")
+                x = np.column_stack([x, d])
+            if mode.endswith("h0copy"):
                 x = np.repeat(x[:, :1], x.shape[1], axis=1)
+            elif mode == "rx_das_dascopy":
+                x[:, 4] = x[:, 0]
+            elif mode == "rx_das_das123":
+                x[:, 1:4] = x[:, 4:5]
             x = x if all_channels else x[:, 0].astype(np.float64)
         elif x.ndim == 2 and x.shape[1] == 1:
             x = x[:, 0]
@@ -339,6 +356,7 @@ def whisper_asr(cfg):
 
 
 _RECOGNIZERS = {}
+RX_MODES = ("rx", "rx_h0copy", "rx_das", "rx_das_dascopy", "rx_das_h0copy", "rx_das_das123")
 
 
 def recognizer_asr(cfg, name):
@@ -353,11 +371,13 @@ def recognizer_asr(cfg, name):
             import whisper
             from src.lora import load_adapter
             dev = "cuda" if torch.cuda.is_available() else "cpu"
-            ck = Path(cfg["evaluation"]["recognizers"][name])
+            # "<key>_feoff": the same checkpoint with its array front end dropped (trained adapter on mono audio)
+            feoff = name.endswith("_feoff") and name not in cfg["evaluation"]["recognizers"]
+            ck = Path(cfg["evaluation"]["recognizers"][name[:-len("_feoff")] if feoff else name])
             model = whisper.load_model(cfg["whisper"]["model"], device=dev)
             info = load_adapter(model, ck if ck.is_absolute() else ROOT / ck, device=dev, allow_frontend=True)
             fe = None
-            if "frontend" in info:          # array recognizer (whisper_lora_array_2k): (M, T) input, own log-mel
+            if "frontend" in info and not feoff:          # array recognizer (whisper_lora_array_2k): (M, T) input, own log-mel
                 from src.array_frontend import load_frontend
                 fe = load_frontend(info["frontend"], dev)
             print(f"recognizer {name}: {ck} (step {info.get('step')}, front end {'yes' if fe else 'no'})", flush=True)

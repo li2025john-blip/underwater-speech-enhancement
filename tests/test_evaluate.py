@@ -312,3 +312,80 @@ def test_named_run_rx_h0copy_repeats_hydrophone_0(setup):
     score(setup, asr=Grab(rows), method="arr_h0")
     assert got and all(a.shape == (FS, 4) and np.array_equal(a[:, 1], a[:, 0]) and np.array_equal(a[:, 3], a[:, 0])
                        for a in got)
+
+
+# --- rx + delay_and_sum as a 5th channel (whisper_lora_array_das_2k / dasanchor) -----------------
+
+def _rx_das(setup, mode, das_len=FS):
+    """Writes rx files (via the rx test) and delay_and_sum outputs; registers a run with audio_from=mode."""
+    tmp, data, outputs, rows = setup
+    if not (outputs / "arr").exists():
+        test_named_run_rx_feeds_all_hydrophones_and_scores_signal_on_h0(setup)
+    write_outputs(tmp, "delay_and_sum", rows, noise=0.02, n=das_len)
+    ev.register_run(outputs, mode, audio_from=mode, recognizer="whisper_lora_array_das_2k")
+    got = {}
+
+    class Grab(FakeASR):
+        def __call__(self, items):
+            got.update((i, a) for i, a in items)
+            return super().__call__(items)
+    per, _ = score(setup, asr=Grab(rows), method=mode)
+    return per, got
+
+
+def _rx_and_das(setup, i):
+    tmp, data, outputs, rows = setup
+    rx = sf.read(data / "test_seen" / f"{i}_rx.flac", dtype="int16")[0].astype(np.float32) / 32768.0
+    das = sf.read(outputs / "delay_and_sum" / "test_seen" / f"{i}.flac", dtype="int16")[0].astype(np.float32) / 32768.0
+    return rx, das
+
+
+def test_rx_das_appends_delay_and_sum_as_5th_channel(setup):
+    per, got = _rx_das(setup, "rx_das")
+    assert len(got) == len(setup[3])
+    for i, a in got.items():
+        rx, das = _rx_and_das(setup, i)
+        assert a.shape == (FS, 5) and a.dtype == np.float32
+        assert np.array_equal(a[:, :4], rx) and np.array_equal(a[:, 4], das)
+    assert all(np.isfinite(p["stoi"]) for p in per)
+
+
+def test_rx_das_controls(setup):
+    for mode, want in (("rx_das_dascopy", lambda rx, das: np.column_stack([rx, rx[:, 0]])),
+                       ("rx_das_h0copy", lambda rx, das: np.repeat(rx[:, :1], 5, axis=1)),
+                       ("rx_das_das123", lambda rx, das: np.column_stack([rx[:, :1], np.repeat(das[:, None], 4, axis=1)]))):
+        _, got = _rx_das(setup, mode)
+        for i, a in got.items():
+            assert np.array_equal(a, want(*_rx_and_das(setup, i))), mode
+
+
+def test_rx_das_length_mismatch_raises(setup):
+    with pytest.raises(ValueError, match="length"):
+        _rx_das(setup, "rx_das", das_len=FS - 160)
+
+
+def test_rx_das_redoes_transcript_when_das_changes(setup):
+    tmp, data, outputs, rows = setup
+    _rx_das(setup, "rx_das")
+    write_outputs(tmp, "delay_and_sum", rows, noise=0.03)
+    per, asr = score(setup, method="rx_das")
+    assert sorted(asr.calls) == sorted(r["id"] for r in rows)
+
+
+def test_feoff_recognizer_drops_front_end(monkeypatch):
+    import types
+    import whisper
+    import src.lora as lora
+    import src.asr as asr_mod
+    import src.array_frontend as af
+    calls = {}
+    monkeypatch.setattr(whisper, "load_model", lambda *a, **k: object())
+    monkeypatch.setattr(lora, "load_adapter", lambda m, ck, device, allow_frontend=False:
+                        calls.setdefault("load", (str(ck), allow_frontend)) and {"frontend": {"x": 1}, "step": 1})
+    monkeypatch.setattr(af, "load_frontend", lambda *a: calls.setdefault("fe", True))
+    monkeypatch.setattr(asr_mod, "transcribe", lambda audios, cfg, model=None:
+                        [f"shape{np.asarray(a).shape}" for a in audios])
+    cfg = {**CFG, "evaluation": {**CFG["evaluation"], "recognizers": {"lora_x": "/abs/ck.pt"}}}
+    ev._RECOGNIZERS.pop("lora_x_feoff", None)
+    out = ev.recognizer_asr(cfg, "lora_x_feoff")([("a", np.zeros(7))])
+    assert out == ["shape(7,)"] and calls["load"] == ("/abs/ck.pt", True) and "fe" not in calls
