@@ -217,8 +217,14 @@ def _save(obj, path):
 def fairness(cfg, lc, device):
     """Adapter disabled (and a fresh, zero-B adapter enabled) vs the raw val reference."""
     items4, _ = read_split(lc, "val", exclude_flagged=False)
-    items = [(i, t, rx[:, 0].copy()) if rx.ndim == 2 else (i, t, rx) for i, t, rx in items4]  # h0 mono
-    if lc.get("input_root"):   # e.g. delay_and_sum val: reference = the evaluator's own transcribe on it
+    anchor = (lc.get("array_frontend") or {}).get("anchor", 0)     # the input the untrained model equals
+    items = [(i, t, rx[:, anchor].copy()) if rx.ndim == 2 else (i, t, rx) for i, t, rx in items4]  # mono
+    if anchor:                 # whisper_lora_array_dasanchor_2k: reference = evaluator's transcribe on the anchor
+        from src.asr import transcribe
+        raw_ref = corpus_wer([t for _, t, _ in items], transcribe([rx.astype(np.float32) / 32768.0
+                                                                  for _, _, rx in items], cfg))
+        reference = f"src.asr.transcribe on input anchor {anchor} ({lc.get('append_input_root')}/val)"
+    elif lc.get("input_root"):   # e.g. delay_and_sum val: reference = the evaluator's own transcribe on it
         from src.asr import transcribe
         raw_ref = corpus_wer([t for _, t, _ in items], transcribe([rx.astype(np.float32) / 32768.0
                                                                   for _, _, rx in items], cfg))
@@ -251,7 +257,7 @@ def fairness(cfg, lc, device):
             patched = sys.modules["whisper.transcribe"].log_mel_spectrogram
             for _, _, rx in items4:
                 a = rx.astype(np.float32) / 32768.0
-                ref_mel = whisper.log_mel_spectrogram(a[:, 0].copy(), 80, padding=480000)
+                ref_mel = whisper.log_mel_spectrogram(a[:, anchor].copy(), 80, padding=480000)
                 diff = max(diff, float((patched(a.T, 80, padding=480000).cpu() - ref_mel).abs().max()))
         array = {"frontend_init_adapter_disabled_wer": corpus_wer(refs, arr),
                  "frontend_init_hyps_identical_to_plain": arr == plain, "mel_max_abs_diff": diff,
@@ -445,14 +451,20 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
 
 # --- val controls (evaluation only, whisper_lora_array_2k) --------------------------------------
 
-def control_modes(m):
+def control_modes(m, anchor=0):
     """normal, h0 copied into all inputs, then h0 copied into each other input k (k = M-1 is the
-    delay-and-sum token in whisper_lora_array_das_2k)."""
-    return ["normal", "copy_h0_all"] + [f"copy_h0_to_{k}" for k in range(1, m)]
+    delay-and-sum token in whisper_lora_array_das_2k). With anchor a != 0 (whisper_lora_array_dasanchor_2k):
+    the anchor copied into hydrophones 1..3 together and one at a time, and h0 copied into the anchor."""
+    if anchor == 0:
+        return ["normal", "copy_h0_all"] + [f"copy_h0_to_{k}" for k in range(1, m)]
+    others = [k for k in range(1, m) if k != anchor]
+    return (["normal", f"copy_{anchor}_to_{''.join(map(str, others))}"]
+            + [f"copy_{anchor}_to_{k}" for k in others] + [f"copy_0_to_{anchor}"])
 
 
 def control_inputs(rx, mode):
-    """rx (T, M) -> a copy with hydrophone 0 copied into all channels or into one channel k."""
+    """rx (T, M) -> a copy with hydrophone 0 copied into all channels or into one channel k, or
+    (copy_{s}_to_{ks}) channel s copied into each channel listed in ks (single digits)."""
     out = rx.copy()
     if mode == "normal":
         return out
@@ -461,6 +473,12 @@ def control_inputs(rx, mode):
         return out
     if mode.startswith("copy_h0_to_") and mode[-1].isdigit() and 0 < int(mode[-1]) < rx.shape[1]:
         out[:, int(mode[-1])] = rx[:, 0]
+        return out
+    parts = mode.split("_")
+    if (len(parts) == 4 and parts[0] == "copy" and parts[2] == "to" and parts[1].isdigit() and parts[3].isdigit()
+            and all(int(c) < rx.shape[1] for c in parts[1] + parts[3]) and len(parts[1]) == 1):
+        for c in parts[3]:
+            out[:, int(c)] = rx[:, int(parts[1])]
         return out
     raise ValueError(f"unknown control mode {mode!r}")
 
@@ -495,12 +513,12 @@ def controls(cfg, lc, device):
     val, _ = read_split(lc, "val", exclude_flagged=False)
     refs = [t for _, t, _ in val]
     res = {"checkpoint_step": ck["step"], "logged_val_wer": ck.get("val_wer"), "n_utts": len(val)}
-    for mode in control_modes(fe.n_ch):
+    for mode in control_modes(fe.n_ch, fe.anchor):
         t0 = time.time()
         hyps = transcribe_all(model, [(i, t, control_inputs(rx, mode)) for i, t, rx in val], cfg, fe)
         res[mode] = corpus_wer(refs, hyps)
         print(f"{mode:14s} val WER {100 * res[mode]:.2f}%  ({time.time() - t0:.0f}s)", flush=True)
-    hyps = transcribe_all(model, [(i, t, rx[:, 0].copy()) for i, t, rx in val], cfg)
+    hyps = transcribe_all(model, [(i, t, rx[:, fe.anchor].copy()) for i, t, rx in val], cfg)   # mono anchor
     res["frontend_off"] = corpus_wer(refs, hyps)
     print(f"{'frontend_off':14s} val WER {100 * res['frontend_off']:.2f}%", flush=True)
     res["reload_reproduces_logged"] = res["logged_val_wer"] is not None and abs(res["normal"] - res["logged_val_wer"]) < 1e-6
@@ -514,15 +532,16 @@ def controls(cfg, lc, device):
             y = fe(mels[None], record=True)[0]
             stats.add(fe.last_attn, len(rx))
             k = len(rx) // 160
-            rms.append(float((y - mels[0])[:, :k].pow(2).mean().sqrt()))
-    att = {"note": "mean softmax weight per (layer, head, query hydrophone, key hydrophone) over val speech frames; "
+            rms.append(float((y - mels[fe.anchor])[:, :k].pow(2).mean().sqrt()))
+    att = {"note": f"mean softmax weight per (layer, head, query hydrophone, key hydrophone) over val speech frames; "
                    "key_marginals = mean over queries. Attention shows what the front end mixes, not how much the "
-                   "final input relies on each hydrophone (residual on h0's log-mel + mean pool); see controls.json.",
+                   "final input relies on each input (residual on input {fe.anchor}'s log-mel + mean pool); see controls.json. "
+                   f"Inputs 0..{fe.n_ch - 1} = hydrophones, then any appended input (delay_and_sum).",
            "frames": stats.n, "matrix": stats.matrix(), "key_marginals": stats.key_marginals(),
            "residual_rms_log_mel_units": float(np.mean(rms))}
     json.dump(att, open(out / "attention.json", "w"), indent=2)
     print(json.dumps({k: res[k] for k in ["checkpoint_step", "logged_val_wer", "reload_reproduces_logged"]}), flush=True)
-    print("attention key marginals (layer, head -> h0..h3):", np.round(stats.key_marginals(), 3).tolist(), flush=True)
+    print(f"attention key marginals (layer, head -> inputs 0..{fe.n_ch - 1}):", np.round(stats.key_marginals(), 3).tolist(), flush=True)
     return res
 
 

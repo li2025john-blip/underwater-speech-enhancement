@@ -268,3 +268,48 @@ def test_control_modes_include_appended_token():
     assert tw.control_modes(4) == ["normal", "copy_h0_all", "copy_h0_to_1", "copy_h0_to_2", "copy_h0_to_3"]
     rx = np.arange(15, dtype=np.int16).reshape(3, 5)
     assert np.array_equal(tw.control_inputs(rx, "copy_h0_to_4")[:, 4], rx[:, 0])
+
+
+# --- whisper_lora_array_dasanchor_2k: residual base = the delay-and-sum token ----------------------
+
+def test_make_frontend_passes_anchor():
+    lc = {"hydrophones": [0, 1, 2, 3], "append_input_root": "x", "array_frontend": {**FE_CFG, "anchor": 4}}
+    assert tw.make_frontend(lc, "cpu").anchor == 4
+
+
+def test_control_modes_anchor():
+    assert tw.control_modes(5, anchor=4) == ["normal", "copy_4_to_123", "copy_4_to_1", "copy_4_to_2",
+                                             "copy_4_to_3", "copy_0_to_4"]
+    assert tw.control_modes(5) == tw.control_modes(5, anchor=0)          # array_das_2k unchanged
+    rx = np.arange(15, dtype=np.int16).reshape(3, 5)
+    o = tw.control_inputs(rx, "copy_4_to_123")
+    assert np.array_equal(o[:, 1:4], np.repeat(rx[:, 4:], 3, axis=1)) and np.array_equal(o[:, [0, 4]], rx[:, [0, 4]])
+    o = tw.control_inputs(rx, "copy_4_to_2")
+    assert np.array_equal(o[:, 2], rx[:, 4]) and np.array_equal(np.delete(o, 2, 1), np.delete(rx, 2, 1))
+    assert np.array_equal(tw.control_inputs(rx, "copy_0_to_4")[:, 4], rx[:, 0])
+
+
+def test_fairness_anchor_uses_anchor_input_and_evaluator_reference(tiny_root, tmp_path, monkeypatch):
+    root = _das(tmp_path, "val", [("val0", 8000), ("val1", 8800), ("val2", 9600)])
+    import src.asr
+    seen = {}
+
+    def fake_transcribe(audios, cfg):
+        seen["ref"] = audios
+        return ["hello world"] * len(audios)
+
+    def fake_all(m, items, cfg, frontend=None):
+        seen.setdefault("mono", items)
+        return ["hello world"] * len(items)
+
+    monkeypatch.setattr(src.asr, "transcribe", fake_transcribe)
+    monkeypatch.setattr(tw, "load_base", lambda cfg, dev: torch.nn.Linear(2, 2))
+    monkeypatch.setattr(tw, "apply_lora", lambda m, lc: [])
+    monkeypatch.setattr(tw, "set_lora_enabled", lambda m, on: None)
+    monkeypatch.setattr(tw, "transcribe_all", fake_all)
+    lc = _lc(tiny_root, hydrophones=[0, 1, 2, 3], append_input_root=root, seed=0,
+             array_frontend={**FE_CFG, "anchor": 4}, checkpoints=str(tmp_path / "ck"), fairness_tolerance_points=0.5)
+    res = tw.fairness({}, lc, "cpu")
+    assert all(np.all(a == -0.5) for a in seen["ref"])                     # reference on delay-and-sum
+    assert all(np.all(rx == -16384) for _, _, rx in seen["mono"])          # plain model on delay-and-sum
+    assert res["mel_max_abs_diff"] == 0.0 and "anchor 4" in res["reference"] and res["pass"]

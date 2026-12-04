@@ -133,3 +133,40 @@ def test_patched_mel_masks_transcribe_padding():
         out = sys.modules["whisper.transcribe"].log_mel_spectrogram(x, 80, padding=480000).cpu()
     h0 = whisper.log_mel_spectrogram(torch.from_numpy(x[0]), padding=480000)
     assert out.shape == h0.shape and torch.equal(out[:, 8000 // 160:], h0[:, 8000 // 160:])
+
+
+# --- whisper_lora_array_dasanchor_2k: residual base = a chosen input (the delay-and-sum token) ----
+
+def test_anchor_init_is_exact_identity_on_anchor():
+    m = torch.randn(2, 5, 80, 30)
+    fe = _fe(n_ch=5, anchor=4)
+    assert torch.equal(fe(m), m[:, 4]) and fe.config["anchor"] == 4
+
+
+def test_anchor_mask_keeps_anchor_beyond_content():
+    fe = _fe(n_ch=5, anchor=4)
+    _perturb_out(fe)
+    m = torch.randn(1, 5, 80, 10)
+    with torch.no_grad():
+        y = fe(m, n_frames=[6])
+    assert torch.equal(y[0, :, 6:], m[0, 4, :, 6:]) and not torch.equal(y[0, :, :6], m[0, 4, :, :6])
+
+
+def test_anchor_out_of_range_raises():
+    with pytest.raises(ValueError):
+        af.ArrayFrontEnd(n_ch=4, anchor=4)
+
+
+def test_default_anchor_zero_and_old_state_loads():
+    fe = _fe()
+    assert fe.config["anchor"] == 0
+    d = af.save_state(fe)
+    del d["config"]["anchor"]                       # checkpoints saved before the option existed
+    assert af.load_frontend(d, "cpu").anchor == 0
+
+
+def test_patched_mel_at_init_equals_anchor_mel():
+    x = (np.random.default_rng(3).standard_normal((5, 8000)) * 0.05).astype(np.float32)
+    with af.array_transcribe_mel(_fe(n_ch=5, anchor=4)):
+        out = sys.modules["whisper.transcribe"].log_mel_spectrogram(x, 80, padding=480000)
+    assert torch.equal(out.cpu(), whisper.log_mel_spectrogram(torch.from_numpy(x[4]), padding=480000))

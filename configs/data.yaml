@@ -326,6 +326,29 @@ whisper_lora_array_das_2k:  # (laptop GPU, user 2026-12-03): whisper_lora_array_
   array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4}
   checkpoints: checkpoints/whisper_lora_array_das_2k
 
+whisper_lora_array_dasanchor_2k:  # (laptop GPU, user 2026-12-03): whisper_lora_array_das_2k with the residual added to the
+  # delay_and_sum token's log-mel (input 4) instead of hydrophone 0's; untrained model = delay_and_sum -> plain Whisper
+  data_root: data/processed
+  append_input_root: data/scratch/das/delay_and_sum   # {split}/{id}.flac appended as channel 4 -> (T, 5)
+  expected_excluded: 1
+  eval_every: 124
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4}
+  checkpoints: checkpoints/whisper_lora_array_dasanchor_2k
+
+whisper_lora_array_dasanchor_2k_pilot:  # pilot: --train-limit 500 --max-steps 93, WER on 50 val
+  data_root: data/processed
+  append_input_root: data/scratch/das/delay_and_sum
+  expected_excluded: 1
+  eval_every: 31
+  eval_wer_n: 50
+  warmup_steps: 20
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4}
+  checkpoints: checkpoints/whisper_lora_array_dasanchor_2k_pilot
+
 whisper_lora_array_2k_pilot:  # ~10 min pilot: --train-limit 500 --max-steps 93 (3 epochs of 31 steps)
   data_root: data/processed
   expected_excluded: 1

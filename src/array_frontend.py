@@ -58,10 +58,16 @@ class _Layer(nn.Module):
 
 
 class ArrayFrontEnd(nn.Module):
-    def __init__(self, n_mels=80, n_ch=4, d=64, layers=2, heads=2, ff=256, dropout=0.1):
+    def __init__(self, n_mels=80, n_ch=4, d=64, layers=2, heads=2, ff=256, dropout=0.1, anchor=0):
+        """anchor: the input whose log-mel the residual is added to (0 = hydrophone 0; in
+        whisper_lora_array_dasanchor_2k, n_ch - 1 = the delay-and-sum token)."""
         super().__init__()
-        self.config = dict(n_mels=n_mels, n_ch=n_ch, d=d, layers=layers, heads=heads, ff=ff, dropout=dropout)
+        if not 0 <= anchor < n_ch:
+            raise ValueError(f"anchor {anchor} outside 0..{n_ch - 1}")
+        self.config = dict(n_mels=n_mels, n_ch=n_ch, d=d, layers=layers, heads=heads, ff=ff, dropout=dropout,
+                           anchor=anchor)
         self.n_ch = n_ch
+        self.anchor = anchor
         self.in_proj = nn.Linear(n_mels, d)
         self.ch_emb = nn.Parameter(torch.randn(n_ch, d) * 0.02)
         self.layers = nn.ModuleList(_Layer(d, heads, ff, dropout) for _ in range(layers))
@@ -72,7 +78,7 @@ class ArrayFrontEnd(nn.Module):
         self.last_attn = None
 
     def forward(self, mels, record=False, n_frames=None):
-        """mels (B, M, 80, F) -> (B, 80, F) = mels[:, 0] + residual. n_frames (B,): content frames per
+        """mels (B, M, 80, F) -> (B, 80, F) = mels[:, anchor] + residual. n_frames (B,): content frames per
         example; the residual is zeroed beyond them (padding frames: transcribe never feeds them)."""
         b, m, c, f = mels.shape
         if m != self.n_ch:
@@ -87,7 +93,7 @@ class ArrayFrontEnd(nn.Module):
         if n_frames is not None:
             keep = torch.arange(f, device=r.device)[None] < torch.as_tensor(n_frames, device=r.device)[:, None]
             r = torch.where(keep[:, None], r, torch.zeros((), dtype=r.dtype, device=r.device))
-        return mels[:, 0] + r
+        return mels[:, self.anchor] + r
 
 
 def multichannel_log_mel(audio, padding=0, device=None):
