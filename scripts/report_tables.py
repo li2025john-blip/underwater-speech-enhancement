@@ -152,6 +152,23 @@ def ablation_markdown(rows):
     return "\n".join(lines) + "\n"
 
 
+def ablation_csv_rows(rows):
+    """ablation_table.csv rows (milestone columns: WER as fractions), one per ABLATION method x test split."""
+    by = {}
+    for r in rows:
+        by.setdefault((r["method"], r["split"]), {})[r["snr_db"]] = r
+    out = []
+    for stage, m, what in ABLATION:
+        for sp in SPLITS:
+            d = by.get((m, sp))
+            if not d:
+                continue
+            out.append({"step": stage, "method": m, "split": sp,
+                        **{f"wer_{s}db": f"{d[s]['wer'] / 100:.4f}" if s in d else "" for s in ("0", "5", "10", "20")},
+                        "n_seeds": d[next(iter(d))]["n_seeds"], "what": what})
+    return out
+
+
 def main():
     results = list(csv.DictReader(open(ROOT / "results" / "results.csv")))
     rows = final_rows(results)
@@ -173,6 +190,11 @@ def main():
         "Test WER (%), families combined. Single seed: WER [95% CI]; multi-seed: mean ± SD (n seeds). "
         "Stages build up as in the report; paired differences are in `final_notes.md` and `compare_*.csv`.\n\n"
         + ablation_markdown(rows) + ABLATION_NOTES)
+    abl = ablation_csv_rows(rows)
+    with open(ROOT / "results" / "ablation_table.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(abl[0]))
+        w.writeheader()
+        w.writerows(abl)
     print(f"{len(rows)} rows, {len({r['method'] for r in rows})} methods", file=sys.stderr)
 
 

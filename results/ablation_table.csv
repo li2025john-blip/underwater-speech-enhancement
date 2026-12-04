@@ -1,7 +1,47 @@
-step,method,split,wer_0db,wer_5db,wer_10db,wer_20db
-baseline fine-tune (STFT loss),demucs_ft_wer,test_seen,0.9006,0.586,0.322,0.1019
-baseline fine-tune (STFT loss),demucs_ft_wer,test_unseen,0.7716,0.456,0.2276,0.0759
-+ ASR loss,demucs_asr,test_seen,0.718,0.435,0.2508,0.0889
-+ ASR loss,demucs_asr,test_unseen,0.6078,0.3204,0.1745,0.0696
-+ noise FiLM,demucs_film_noise,test_seen,0.6888,0.4217,0.2383,0.0892
-+ noise FiLM,demucs_film_noise,test_unseen,0.6457,0.3223,0.1627,0.0715
+step,method,split,wer_0db,wer_5db,wer_10db,wer_20db,n_seeds,what
+1 raw,raw,test_seen,0.7404,0.4554,0.2397,0.0928,1,"hydrophone 0, plain small.en"
+1 raw,raw,test_unseen,0.7216,0.3405,0.1751,0.0737,1,"hydrophone 0, plain small.en"
+2 array baselines,delay_and_sum,test_seen,0.6098,0.3273,0.1928,0.0776,1,"lag + per-250 ms carrier-phase alignment, mean of 4"
+2 array baselines,delay_and_sum,test_unseen,0.4513,0.2405,0.1232,0.0635,1,"lag + per-250 ms carrier-phase alignment, mean of 4"
+2 array baselines,best_single_hydrophone,test_seen,0.5913,0.3146,0.1500,0.0566,1,"oracle: per example, the hydrophone with fewest errors"
+2 array baselines,best_single_hydrophone,test_unseen,0.4717,0.2331,0.1099,0.0536,1,"oracle: per example, the hydrophone with fewest errors"
+3 learned enhancers (h0),demucs_ft_wer,test_seen,0.9006,0.5860,0.3220,0.1019,1,"dns64 fine-tuned, STFT loss (milestone)"
+3 learned enhancers (h0),demucs_ft_wer,test_unseen,0.7716,0.4560,0.2276,0.0759,1,"dns64 fine-tuned, STFT loss (milestone)"
+3 learned enhancers (h0),demucs_asr,test_seen,0.7180,0.4350,0.2508,0.0889,1,+ ASR-aware loss (P1a)
+3 learned enhancers (h0),demucs_asr,test_unseen,0.6078,0.3204,0.1745,0.0696,1,+ ASR-aware loss (P1a)
+3 learned enhancers (h0),demucs_film_noise,test_seen,0.6888,0.4217,0.2383,0.0892,1,+ noise-gap FiLM (P1b)
+3 learned enhancers (h0),demucs_film_noise,test_unseen,0.6457,0.3223,0.1627,0.0715,1,+ noise-gap FiLM (P1b)
+3 learned enhancers (array),demucs_m4,test_seen,0.6087,0.3405,0.1801,0.0787,1,"dns64, 4 hydrophones in (P3a)"
+3 learned enhancers (array),demucs_m4,test_unseen,1.0110,0.9583,0.6763,0.3284,1,"dns64, 4 hydrophones in (P3a)"
+3 learned enhancers (array),demucs_m4_aligned,test_seen,0.5371,0.3121,0.1640,0.0732,1,"same model, channels aligned onto h0 first"
+3 learned enhancers (array),demucs_m4_aligned,test_unseen,0.4071,0.2149,0.1066,0.0577,1,"same model, channels aligned onto h0 first"
+4 recognizer adaptation,whisper_lora_2k,test_seen,0.6424,0.3756,0.2099,0.0870,1,"enc+dec LoRA on raw h0, 2000 utts"
+4 recognizer adaptation,whisper_lora_2k,test_unseen,0.5319,0.2817,0.1593,0.0674,1,"enc+dec LoRA on raw h0, 2000 utts"
+4 recognizer adaptation,whisper_lora_enc_2k,test_seen,0.6508,0.3761,0.2127,0.0884,3,"encoder-only LoRA on raw h0, 2000 utts"
+4 recognizer adaptation,whisper_lora_enc_2k,test_unseen,0.5345,0.2920,0.1569,0.0709,3,"encoder-only LoRA on raw h0, 2000 utts"
+4 recognizer adaptation,whisper_lora,test_seen,0.6178,0.3670,0.1864,0.0817,1,"enc+dec LoRA on raw h0, 7133 utts"
+4 recognizer adaptation,whisper_lora,test_unseen,0.5087,0.2668,0.1395,0.0630,1,"enc+dec LoRA on raw h0, 7133 utts"
+5 cascades,delay_and_sum+whisper_lora_2k,test_seen,0.5035,0.2712,0.1497,0.0729,1,DAS -> raw-trained enc+dec LoRA
+5 cascades,delay_and_sum+whisper_lora_2k,test_unseen,0.3668,0.1842,0.1113,0.0619,1,DAS -> raw-trained enc+dec LoRA
+5 cascades,delay_and_sum+whisper_lora_enc_2k,test_seen,0.5369,0.2767,0.1624,0.0790,1,DAS -> raw-trained encoder LoRA
+5 cascades,delay_and_sum+whisper_lora_enc_2k,test_unseen,0.3739,0.1928,0.1149,0.0608,1,DAS -> raw-trained encoder LoRA
+5 cascades,delay_and_sum+whisper_lora_enc_das_2k,test_seen,0.5062,0.2847,0.1567,0.0771,3,DAS -> encoder LoRA trained on DAS (matched)
+5 cascades,delay_and_sum+whisper_lora_enc_das_2k,test_unseen,0.3802,0.1978,0.1072,0.0573,3,DAS -> encoder LoRA trained on DAS (matched)
+5 cascades,delay_and_sum+whisper_lora_das_2k,test_seen,0.4977,0.2833,0.1535,0.0732,1,DAS -> enc+dec LoRA trained on DAS (matched)
+5 cascades,delay_and_sum+whisper_lora_das_2k,test_unseen,0.3670,0.1922,0.1077,0.0552,1,DAS -> enc+dec LoRA trained on DAS (matched)
+5 cascades,demucs_m4_aligned+whisper_lora_2k,test_seen,0.5302,0.2944,0.1632,0.0765,1,m4_aligned -> raw-trained enc+dec LoRA
+5 cascades,demucs_m4_aligned+whisper_lora_2k,test_unseen,0.3894,0.2044,0.1099,0.0547,1,m4_aligned -> raw-trained enc+dec LoRA
+5 cascades,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_seen,0.4841,0.2688,0.1464,0.0775,3,m4_aligned -> enc+dec LoRA trained on it (matched)
+5 cascades,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_unseen,0.3338,0.1766,0.0975,0.0542,3,m4_aligned -> enc+dec LoRA trained on it (matched)
+6 learned array front ends,whisper_lora_array_2k,test_seen,0.5680,0.3196,0.1794,0.0829,3,"attention over 4 log-mels, residual on h0 + encoder LoRA"
+6 learned array front ends,whisper_lora_array_2k,test_unseen,0.4648,0.2617,0.1420,0.0687,3,"attention over 4 log-mels, residual on h0 + encoder LoRA"
+6 learned array front ends,whisper_lora_array_das_2k,test_seen,0.5559,0.3355,0.1809,0.0867,1,"+ DAS as 5th token, residual on h0"
+6 learned array front ends,whisper_lora_array_das_2k,test_unseen,0.4651,0.2629,0.1433,0.0701,1,"+ DAS as 5th token, residual on h0"
+6 learned array front ends,whisper_lora_array_dasanchor_2k,test_seen,0.5014,0.2790,0.1540,0.0806,3,"+ DAS as 5th token, residual on DAS"
+6 learned array front ends,whisper_lora_array_dasanchor_2k,test_unseen,0.3698,0.1959,0.1111,0.0575,3,"+ DAS as 5th token, residual on DAS"
+6 learned array front ends,whisper_lora_array_v2_2k,test_seen,0.4438,0.2474,0.1309,0.0831,1,"dasanchor + shared norm, context, gated selection"
+6 learned array front ends,whisper_lora_array_v2_2k,test_unseen,0.3668,0.1961,0.1116,0.0544,1,"dasanchor + shared norm, context, gated selection"
+6 learned array front ends,whisper_lora_cbf_2k,test_seen,0.4861,0.2751,0.1464,0.0779,1,learned complex beamformer over aligned hydrophones
+6 learned array front ends,whisper_lora_cbf_2k,test_unseen,0.3701,0.2030,0.1038,0.0616,1,learned complex beamformer over aligned hydrophones
+7 fusion,whisper_lora_fusion_2k,test_seen,0.4861,0.2682,0.1547,0.0724,1,dasanchor + demucs_m4_aligned as 6th source
+7 fusion,whisper_lora_fusion_2k,test_unseen,0.3645,0.1900,0.1080,0.0569,1,dasanchor + demucs_m4_aligned as 6th source

@@ -51,3 +51,11 @@ def test_ablation_markdown_follows_stages_and_skips_missing():
     assert md.index("raw") < md.index("delay_and_sum")
     assert "whisper_lora_fusion" not in md            # not scored -> no row
     assert "| seen 0 |" not in md and "50.0 [48.0, 52.0]" in md
+
+
+def test_ablation_csv_rows_keep_milestone_columns():
+    rows = [row("raw", sp, s, .5) for sp in rt.SPLITS for s in (0, 5, 10, 20)]
+    out = rt.ablation_csv_rows(rt.final_rows(rows))
+    assert [r["split"] for r in out] == ["test_seen", "test_unseen"]
+    assert out[0]["method"] == "raw" and out[0]["wer_0db"] == "0.5000" and out[0]["n_seeds"] == 1
+    assert list(out[0])[:7] == ["step", "method", "split", "wer_0db", "wer_5db", "wer_10db", "wer_20db"]
