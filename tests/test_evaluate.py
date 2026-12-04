@@ -297,3 +297,18 @@ def test_named_run_rx_feeds_all_hydrophones_and_scores_signal_on_h0(setup):
     assert shapes and all(s == (FS, 4) for s in shapes)
     assert all(np.isfinite(p["stoi"]) for p in per)
     assert (outputs / "arr" / "test_seen" / "transcripts.csv").exists()
+
+
+def test_named_run_rx_h0copy_repeats_hydrophone_0(setup):
+    tmp, data, outputs, rows = setup
+    test_named_run_rx_feeds_all_hydrophones_and_scores_signal_on_h0(setup)       # writes the rx files
+    ev.register_run(outputs, "arr_h0", audio_from="rx_h0copy", recognizer="whisper_lora_array_2k")
+    got = []
+
+    class Grab(FakeASR):
+        def __call__(self, items):
+            got.extend(a for _, a in items)
+            return super().__call__(items)
+    score(setup, asr=Grab(rows), method="arr_h0")
+    assert got and all(a.shape == (FS, 4) and np.array_equal(a[:, 1], a[:, 0]) and np.array_equal(a[:, 3], a[:, 0])
+                       for a in got)

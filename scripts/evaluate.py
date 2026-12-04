@@ -120,7 +120,10 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     meta = read_csv(Path(data_root) / split / "metadata.csv")
     run = read_run(outputs_root, method)
     cache_dir = Path(outputs_root) / method / split
-    multi = bool(run) and run["audio_from"] == "rx"     # array recognizer: all hydrophones of {id}_rx.flac
+    # array recognizer: all hydrophones of {id}_rx.flac ("rx"), or hydrophone 0 copied to every channel ("rx_h0copy",
+    # the control separating the extra hydrophones from the front end's added parameters)
+    multi = bool(run) and run["audio_from"] in ("rx", "rx_h0copy")
+    h0copy = multi and run["audio_from"] == "rx_h0copy"
     by_id = {m["id"]: m for m in meta}
     if multi:
         out = Path(data_root) / split
@@ -140,6 +143,8 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
         x, f = sf.read(path_of[i], dtype="int16" if multi else "float64")
         if multi:
             x = x.astype(np.float32) / 32768.0           # as the array recognizer was trained and validated
+            if h0copy:
+                x = np.repeat(x[:, :1], x.shape[1], axis=1)
             x = x if all_channels else x[:, 0].astype(np.float64)
         elif x.ndim == 2 and x.shape[1] == 1:
             x = x[:, 0]
