@@ -374,6 +374,72 @@ whisper_lora_array_dasanchor_2k_pilot:  # pilot: --train-limit 500 --max-steps 9
   array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4}
   checkpoints: checkpoints/whisper_lora_array_dasanchor_2k_pilot
 
+whisper_lora_array_v2_2k:  # (laptop, user 2026-12-04, overnight item 4) dasanchor + shared normalization, +-5-frame Conv1d context, gated softmax selection (gate init 0, own lr 1e-2); 5 sources, anchor = delay_and_sum
+  data_root: data/processed
+  append_input_root: data/scratch/das/delay_and_sum
+  expected_excluded: 1
+  eval_every: 124
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4, kind: v2, shared_norm: true, context: 5, gate_lr: 1.0e-2}
+  checkpoints: checkpoints/whisper_lora_array_v2_2k
+
+whisper_lora_array_v2_2k_pilot:  # pilot: --train-limit 500 --max-steps 93
+  data_root: data/processed
+  append_input_root: data/scratch/das/delay_and_sum
+  expected_excluded: 1
+  eval_every: 31
+  eval_wer_n: 50
+  warmup_steps: 20
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4, kind: v2, shared_norm: true, context: 5, gate_lr: 1.0e-2}
+  checkpoints: checkpoints/whisper_lora_array_v2_2k_pilot
+
+whisper_lora_fusion_2k:  # (overnight item 5, branch 'v2 did not work') dasanchor design + the demucs_m4_aligned output as a 6th source (index 5); anchor = delay_and_sum (index 4)
+  data_root: data/processed
+  append_input_root: [data/scratch/das/delay_and_sum, data/scratch/m4a/demucs_m4_aligned]
+  expected_excluded: 1
+  eval_every: 124
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4}
+  checkpoints: checkpoints/whisper_lora_fusion_2k
+
+whisper_lora_fusion_2k_pilot:  # pilot
+  data_root: data/processed
+  append_input_root: [data/scratch/das/delay_and_sum, data/scratch/m4a/demucs_m4_aligned]
+  expected_excluded: 1
+  eval_every: 31
+  eval_wer_n: 50
+  warmup_steps: 20
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4}
+  checkpoints: checkpoints/whisper_lora_fusion_2k_pilot
+
+whisper_lora_fusion_v2_2k:  # (overnight item 5, branch 'v2 works') array_v2 design + the demucs_m4_aligned output as a 6th source (index 5)
+  data_root: data/processed
+  append_input_root: [data/scratch/das/delay_and_sum, data/scratch/m4a/demucs_m4_aligned]
+  expected_excluded: 1
+  eval_every: 124
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4, kind: v2, shared_norm: true, context: 5, gate_lr: 1.0e-2}
+  checkpoints: checkpoints/whisper_lora_fusion_v2_2k
+
+whisper_lora_fusion_v2_2k_pilot:  # pilot
+  data_root: data/processed
+  append_input_root: [data/scratch/das/delay_and_sum, data/scratch/m4a/demucs_m4_aligned]
+  expected_excluded: 1
+  eval_every: 31
+  eval_wer_n: 50
+  warmup_steps: 20
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4, kind: v2, shared_norm: true, context: 5, gate_lr: 1.0e-2}
+  checkpoints: checkpoints/whisper_lora_fusion_v2_2k_pilot
+
 whisper_lora_array_2k_pilot:  # ~10 min pilot: --train-limit 500 --max-steps 93 (3 epochs of 31 steps)
   data_root: data/processed
   expected_excluded: 1

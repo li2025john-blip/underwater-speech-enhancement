@@ -96,15 +96,82 @@ class ArrayFrontEnd(nn.Module):
         return mels[:, self.anchor] + r
 
 
-def multichannel_log_mel(audio, padding=0, device=None):
-    """(M, T) float audio -> (M, 80, F): Whisper's log_mel_spectrogram per hydrophone, separately."""
+def _log10_mel(a, padding=0, device=None, n_mels=80):
+    """Whisper's log_mel_spectrogram up to (and including) log10, with the same ops in the same order."""
+    import whisper.audio as wa
+
+    if device is not None:
+        a = a.to(device)
+    if padding > 0:
+        a = F.pad(a, (0, padding))
+    window = torch.hann_window(wa.N_FFT).to(a.device)
+    stft = torch.stft(a, wa.N_FFT, wa.HOP_LENGTH, window=window, return_complex=True)
+    mel_spec = wa.mel_filters(a.device, n_mels) @ (stft[..., :-1].abs() ** 2)
+    return torch.clamp(mel_spec, min=1e-10).log10()
+
+
+def multichannel_log_mel(audio, padding=0, device=None, shared_anchor=None):
+    """(M, T) float audio -> (M, 80, F). Default: Whisper's log_mel_spectrogram per hydrophone, separately.
+    shared_anchor=k (whisper_lora_array_v2_2k): ONE normalization for all sources, the anchor's (floor =
+    anchor's max - 8, then (x + 4) / 4), so relative levels are kept; the anchor's own log-mel is exactly Whisper's."""
     import whisper
 
     a = torch.from_numpy(np.ascontiguousarray(audio, dtype=np.float32)) if not torch.is_tensor(audio) else audio
     if a.dim() != 2:
         raise ValueError(f"expected (M, T) audio, got shape {tuple(a.shape)}")
-    return torch.stack([whisper.log_mel_spectrogram(a[c], padding=padding, device=device)
-                        for c in range(a.shape[0])])
+    if shared_anchor is None:
+        return torch.stack([whisper.log_mel_spectrogram(a[c], padding=padding, device=device)
+                            for c in range(a.shape[0])])
+    logs = [_log10_mel(a[c], padding, device) for c in range(a.shape[0])]
+    floor = logs[shared_anchor].max() - 8.0
+    return torch.stack([(torch.maximum(x, floor) + 4.0) / 4.0 for x in logs])
+
+
+class ArrayFrontEndV2(nn.Module):
+    """whisper_lora_array_v2_2k. Per source: shared-normalized log-mel -> Conv1d over +-context frames (80 -> d)
+    + source embedding; pre-LN layers attend across the sources of each frame; a zero-initialized Linear(d, 1)
+    gives per-frame softmax selection weights over the sources (uniform at init); the weighted sum of the
+    sources' log-mels is blended into the anchor by a scalar gate initialized to 0:
+        out = anchor + gate * (sum_s w_s * mel_s - anchor)        (= anchor exactly at init)"""
+
+    def __init__(self, n_mels=80, n_ch=5, d=64, layers=2, heads=2, ff=256, dropout=0.1, anchor=4, context=5,
+                 kind="v2", shared_norm=True):
+        super().__init__()
+        if not 0 <= anchor < n_ch:
+            raise ValueError(f"anchor {anchor} outside 0..{n_ch - 1}")
+        self.config = dict(n_mels=n_mels, n_ch=n_ch, d=d, layers=layers, heads=heads, ff=ff, dropout=dropout,
+                           anchor=anchor, context=context, kind="v2", shared_norm=bool(shared_norm))
+        self.n_ch, self.anchor = n_ch, anchor
+        self.conv = nn.Conv1d(n_mels, d, 2 * context + 1, padding=context)
+        self.ch_emb = nn.Parameter(torch.randn(n_ch, d) * 0.02)
+        self.layers = nn.ModuleList(_Layer(d, heads, ff, dropout) for _ in range(layers))
+        self.ln_out = nn.LayerNorm(d)
+        self.sel = nn.Linear(d, 1)
+        nn.init.zeros_(self.sel.weight)
+        nn.init.zeros_(self.sel.bias)
+        self.gate = nn.Parameter(torch.zeros(()))
+        self.last_attn = self.last_weights = None
+
+    def forward(self, mels, record=False, n_frames=None):
+        b, m, c, f = mels.shape
+        if m != self.n_ch:
+            raise ValueError(f"front end expects {self.n_ch} sources, got {m}")
+        h = self.conv(mels.reshape(b * m, c, f)).view(b, m, -1, f)             # (B, M, d, F)
+        x = h.permute(0, 3, 1, 2).reshape(b * f, m, -1) + self.ch_emb          # (B*F, M, d)
+        attn = []
+        for layer in self.layers:
+            x, p = layer(x)
+            attn.append(p.detach())
+        w = torch.softmax(self.sel(self.ln_out(x)).squeeze(-1), dim=-1).view(b, f, m)   # (B, F, M)
+        self.last_attn = attn if record else None
+        self.last_weights = w.detach() if record else None
+        anchor = mels[:, self.anchor]
+        sel = torch.einsum("bfm,bmcf->bcf", w, mels)
+        r = self.gate * (sel - anchor)
+        if n_frames is not None:
+            keep = torch.arange(f, device=r.device)[None] < torch.as_tensor(n_frames, device=r.device)[:, None]
+            r = torch.where(keep[:, None], r, torch.zeros((), dtype=r.dtype, device=r.device))
+        return anchor + r
 
 
 @contextlib.contextmanager
@@ -120,7 +187,8 @@ def array_transcribe_mel(frontend):
         shape = tuple(audio.shape)
         if len(shape) != 2 or shape[0] != frontend.n_ch:
             raise ValueError(f"array front end needs ({frontend.n_ch}, T) audio, got {shape}")
-        mels = multichannel_log_mel(audio, padding)              # CPU, as transcribe's own call
+        sa = frontend.anchor if frontend.config.get("shared_norm") else None
+        mels = multichannel_log_mel(audio, padding, shared_anchor=sa)   # CPU, as transcribe's own call
         with torch.no_grad():                                    # content frames = T // 160 (hop)
             return frontend(mels.to(dev).float()[None], n_frames=[shape[1] // 160])[0]
 
@@ -136,6 +204,6 @@ def save_state(fe):
 
 
 def load_frontend(d, device):
-    fe = ArrayFrontEnd(**d["config"])
+    fe = (ArrayFrontEndV2 if d["config"].get("kind") == "v2" else ArrayFrontEnd)(**d["config"])
     fe.load_state_dict(d["state"])
     return fe.to(device).eval()

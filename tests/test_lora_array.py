@@ -355,3 +355,51 @@ def test_read_split_appends_several_roots_in_order(tiny_root, tmp_path):
 def test_control_modes_fusion_extra_source():
     assert tw.control_modes(6, anchor=4) == ["normal", "copy_4_to_123", "copy_4_to_1", "copy_4_to_2",
                                              "copy_4_to_3", "copy_4_to_5", "copy_0_to_4"]
+
+
+# --- whisper_lora_array_v2_2k ------------------------------------------------------------------------
+
+V2_CFG = {**FE_CFG, "anchor": 4, "kind": "v2", "shared_norm": True, "context": 5, "gate_lr": 1e-2}
+
+
+def test_make_frontend_v2_and_shared_anchor():
+    lc = {"hydrophones": [0, 1, 2, 3], "append_input_root": "x", "array_frontend": V2_CFG}
+    fe = tw.make_frontend(lc, "cpu")
+    assert isinstance(fe, af.ArrayFrontEndV2) and fe.n_ch == 5 and fe.anchor == 4
+    assert tw.shared_anchor(lc) == 4
+    assert tw.shared_anchor({"array_frontend": {**FE_CFG, "anchor": 4}}) is None and tw.shared_anchor({}) is None
+
+
+def test_batch_tensors_shared_norm(tiny_root, tmp_path):
+    root = _das(tmp_path, "train", [("train0", 8000), ("train2", 9600)])
+    items, _ = tw.read_split(_lc(tiny_root, hydrophones=[0, 1, 2, 3], append_input_root=root), "train", True)
+    import whisper as w
+    tok = w.tokenizer.get_tokenizer(False, language="en", task="transcribe")
+    mel, _, _ = tw.batch_tensors(items, tok, 16000, np.random.default_rng(0), 1.0, "cpu", shared_anchor=4)
+    a = items[0][2].astype(np.float32) / 32768.0
+    ref = af.multichannel_log_mel(w.pad_or_trim(torch.from_numpy(a).T.contiguous()), shared_anchor=4)
+    assert torch.equal(mel[0], ref)
+
+
+def test_frontend_stats_at_init_and_snr_bins():
+    torch.manual_seed(0)
+    fe = af.ArrayFrontEndV2(n_ch=5, anchor=4).eval()
+    rng = np.random.default_rng(0)
+    items = [(f"u{i}", "x", (rng.standard_normal((3200, 5)) * 1000).astype(np.int16)) for i in range(4)]
+    st = tw.frontend_stats(fe, items, {"u0": -3.0, "u1": 4.0, "u2": 9.0, "u3": 25.0}, "cpu")
+    assert st["gate"] == 0.0 and st["frames"] == 4 * 20
+    assert set(st["weights_by_snr"]) == {"~0 dB (<2.5)", "~5 dB (2.5-7.5)", "~10 dB (7.5-15)", "~20 dB (>=15)"}
+    for w in [st["weights_all"], *st["weights_by_snr"].values()]:
+        np.testing.assert_allclose(w, [0.2] * 5, atol=1e-6)
+
+
+def test_optimizer_v2_gate_has_own_lr_and_no_decay():
+    lora = [torch.nn.Parameter(torch.zeros(3))]
+    fe = af.ArrayFrontEndV2(n_ch=5, anchor=4)
+    opt = tw.build_optimizer(lora, fe, {"lr": 5e-4, "weight_decay": 0.01,
+                                        "array_frontend": {**V2_CFG, "gate_lr": 1e-2}})
+    tw.set_lrs(opt, 2.5e-4)
+    assert [g["lr"] for g in opt.param_groups] == pytest.approx([2.5e-4, 0.5e-4, 0.5e-2])
+    assert opt.param_groups[2]["params"] == [fe.gate] and opt.param_groups[2]["weight_decay"] == 0.0
+    n = sum(p.numel() for g in opt.param_groups[1:] for p in g["params"])
+    assert n == sum(p.numel() for p in fe.parameters())

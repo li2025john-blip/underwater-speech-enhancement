@@ -38,7 +38,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.array_frontend import (ArrayFrontEnd, array_transcribe_mel, load_frontend,  # noqa: E402
+from src.array_frontend import (ArrayFrontEnd, ArrayFrontEndV2, array_transcribe_mel, load_frontend,  # noqa: E402
                                 multichannel_log_mel, save_state)
 from src.lora import adapter_state, apply_lora, set_lora_enabled  # noqa: E402
 from src.metrics import corpus_wer  # noqa: E402
@@ -101,7 +101,13 @@ def target_tokens(tok, text, n_samples, fs, timestamps):
     return [tok.sot, tok.no_timestamps] + body + [tok.eot]
 
 
-def batch_tensors(batch, tok, fs, rng, p_ts, device, with_frames=False):
+def shared_anchor(lc):
+    """whisper_lora_array_v2_2k: the source whose normalization all log-mels share, else None (separate)."""
+    fc = lc.get("array_frontend") or {}
+    return fc.get("anchor", 0) if fc.get("shared_norm") else None
+
+
+def batch_tensors(batch, tok, fs, rng, p_ts, device, with_frames=False, shared_anchor=None):
     """Log-mels (B, 80, 3000) [or (B, M, 80, 3000) for multichannel rx] per example (Whisper's own per-utterance clamp) and padded tokens."""
     import whisper
 
@@ -109,7 +115,7 @@ def batch_tensors(batch, tok, fs, rng, p_ts, device, with_frames=False):
     for _, text, rx in batch:
         a = torch.from_numpy(rx.astype(np.float32) / 32768.0).to(device)
         if rx.ndim == 2:            # (T, M): each hydrophone's log-mel separately -> (M, 80, 3000)
-            mels.append(multichannel_log_mel(whisper.pad_or_trim(a.T.contiguous())))
+            mels.append(multichannel_log_mel(whisper.pad_or_trim(a.T.contiguous()), shared_anchor=shared_anchor))
         else:
             mels.append(whisper.log_mel_spectrogram(whisper.pad_or_trim(a)))
         seqs.append(target_tokens(tok, text, len(rx), fs, rng.random() < p_ts))
@@ -172,8 +178,11 @@ def build_optimizer(lora_params, frontend, lc):
     """AdamW; with a front end, a second group whose lr is array_frontend.lr (same schedule shape)."""
     groups = [{"params": list(lora_params), "lr_scale": 1.0}]
     if frontend is not None:
-        groups.append({"params": list(frontend.parameters()),
+        gate = [frontend.gate] if lc["array_frontend"].get("gate_lr") else []   # array v2: a scalar gate, own lr
+        groups.append({"params": [p for p in frontend.parameters() if not any(p is g for g in gate)],
                        "lr_scale": lc["array_frontend"]["lr"] / lc["lr"]})
+        if gate:                                       # (Adam moves a scalar ~lr per step: 1e-4 x 372 steps < 0.04)
+            groups.append({"params": gate, "lr_scale": lc["array_frontend"]["gate_lr"] / lc["lr"], "weight_decay": 0.0})
     return torch.optim.AdamW(groups, lr=lc["lr"], weight_decay=lc["weight_decay"])
 
 
@@ -183,10 +192,11 @@ def set_lrs(opt, lr):
 
 
 def make_frontend(lc, device):
-    fc = {k: v for k, v in lc["array_frontend"].items() if k != "lr"}
+    fc = {k: v for k, v in lc["array_frontend"].items() if k not in ("lr", "gate_lr")}   # optimizer settings
+    cls = ArrayFrontEndV2 if fc.get("kind") == "v2" else ArrayFrontEnd
     roots = lc.get("append_input_root")
     n_ch = len(lc["hydrophones"]) + (0 if not roots else 1 if isinstance(roots, str) else len(roots))  # + appended
-    return ArrayFrontEnd(n_ch=n_ch, **fc).to(device)
+    return cls(n_ch=n_ch, **fc).to(device)
 
 
 def restore_frontend(ck, frontend, opt=None):
@@ -204,7 +214,8 @@ def val_loss(model, items, tok, cfg, lc, device, amp, frontend=None):
     tot, n = 0.0, 0
     for i in range(0, len(items), lc["batch_size"]):
         mel, inp, tgt, nf = batch_tensors(items[i:i + lc["batch_size"]], tok, cfg["audio"]["fs"], rng,
-                                          lc["p_timestamps"], device, with_frames=True)
+                                          lc["p_timestamps"], device, with_frames=True,
+                                                shared_anchor=shared_anchor(lc))
         k = int((tgt != -100).sum())
         tot += float(loss_fn(model, mel, inp, tgt, amp, frontend, nf)) * k
         n += k
@@ -309,7 +320,8 @@ def probe(cfg, lc, device, sizes):
                 if it == 2:
                     torch.cuda.synchronize()
                     t0 = time.time()
-                mel, inp, tgt, nf = batch_tensors(items[:bs], tok, cfg["audio"]["fs"], rng, 1.0, device, with_frames=True)
+                mel, inp, tgt, nf = batch_tensors(items[:bs], tok, cfg["audio"]["fs"], rng, 1.0, device, with_frames=True,
+                                                shared_anchor=shared_anchor(lc))
                 loss = loss_fn(model, mel, inp, tgt, amp, fe, nf)
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -421,7 +433,8 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
         order = np.random.default_rng([lc["seed"], epoch]).permutation(len(items))
         rng = np.random.default_rng([lc["seed"], epoch, k])
         batch = [items[i] for i in order[k * bs:(k + 1) * bs]]
-        mel, inp, tgt, nf = batch_tensors(batch, tok, fs, rng, lc["p_timestamps"], device, with_frames=True)
+        mel, inp, tgt, nf = batch_tensors(batch, tok, fs, rng, lc["p_timestamps"], device, with_frames=True,
+                                                shared_anchor=shared_anchor(lc))
         set_lrs(opt, lr_at(step))
         loss = loss_fn(model, mel, inp, tgt, amp, fe, nf)
         opt.zero_grad(set_to_none=True)
@@ -452,6 +465,50 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
     flog.close()
     plot_curves(log_path, out / "train_curves.png")
     return out
+
+
+SNR_BINS = [(-np.inf, 2.5, "~0 dB (<2.5)"), (2.5, 7.5, "~5 dB (2.5-7.5)"), (7.5, 15, "~10 dB (7.5-15)"),
+            (15, np.inf, "~20 dB (>=15)")]           # val SNRs are uniform -5..30; bins around the test grid 0/5/10/20
+
+
+def frontend_stats(fe, items, snrs, device):
+    """whisper_lora_array_v2_2k: gate value and mean per-frame selection weight per source over speech frames,
+    overall and per requested-SNR bin. items [(id, text, rx int16 (T, M))], snrs {id: snr_db}."""
+    sa = fe.anchor if fe.config.get("shared_norm") else None
+    tot, n = np.zeros(fe.n_ch), 0
+    by = {lab: [np.zeros(fe.n_ch), 0] for _, _, lab in SNR_BINS}
+    fe.eval()
+    with torch.no_grad():
+        for uid, _, rx in items:
+            mels = multichannel_log_mel((rx.astype(np.float32) / 32768.0).T, shared_anchor=sa).to(device)
+            fe(mels[None].float(), record=True)
+            k = min(len(rx) // 160, fe.last_weights.shape[1])
+            w = fe.last_weights[0, :k].double().sum(0).cpu().numpy()
+            tot += w
+            n += k
+            lab = next(lab for lo, hi, lab in SNR_BINS if lo <= snrs[uid] < hi)
+            by[lab][0] += w
+            by[lab][1] += k
+    return {"gate": float(fe.gate), "frames": n, "weights_all": (tot / n).tolist(),
+            "weights_by_snr": {lab: (v / k).tolist() for lab, (v, k) in by.items() if k},
+            "frames_by_snr": {lab: k for lab, (_, k) in by.items()}}
+
+
+def val_snrs(lc):
+    with open(ROOT / lc["data_root"] / "val" / "metadata.csv", newline="") as f:
+        return {m["id"]: float(m["snr_requested_db"]) for m in csv.DictReader(f)}
+
+
+def frontend_stats_cli(cfg, lc, device):
+    """--frontend-stats: gate and selection weights of best_wer.pt in lc['checkpoints'] (no transcription)."""
+    out = ROOT / lc["checkpoints"]
+    ck = torch.load(out / "best_wer.pt", map_location="cpu", weights_only=False)
+    fe = load_frontend(ck["frontend"], device)
+    val, _ = read_split(lc, "val", exclude_flagged=False)
+    st = {"checkpoint_step": ck["step"], **frontend_stats(fe, val, val_snrs(lc), device)}
+    json.dump(st, open(out / "frontend_stats.json", "w"), indent=2)
+    print(json.dumps(st), flush=True)
+    return st
 
 
 def reload_check(cfg, lc, device):
@@ -548,7 +605,8 @@ def controls(cfg, lc, device):
     rms = []
     with torch.no_grad():
         for _, _, rx in val:
-            mels = multichannel_log_mel((rx.astype(np.float32) / 32768.0).T).to(device)
+            sa = fe.anchor if fe.config.get("shared_norm") else None
+            mels = multichannel_log_mel((rx.astype(np.float32) / 32768.0).T, shared_anchor=sa).to(device)
             y = fe(mels[None], record=True)[0]
             stats.add(fe.last_attn, len(rx))
             k = len(rx) // 160
@@ -560,6 +618,10 @@ def controls(cfg, lc, device):
            "frames": stats.n, "matrix": stats.matrix(), "key_marginals": stats.key_marginals(),
            "residual_rms_log_mel_units": float(np.mean(rms))}
     json.dump(att, open(out / "attention.json", "w"), indent=2)
+    if isinstance(fe, ArrayFrontEndV2):         # gate + selection weights per source, overall and by SNR
+        st = {"checkpoint_step": ck["step"], **frontend_stats(fe, val, val_snrs(lc), device)}
+        json.dump(st, open(out / "frontend_stats.json", "w"), indent=2)
+        print("frontend stats:", json.dumps(st), flush=True)
     print(json.dumps({k: res[k] for k in ["checkpoint_step", "logged_val_wer", "reload_reproduces_logged"]}), flush=True)
     print(f"attention key marginals (layer, head -> inputs 0..{fe.n_ch - 1}):", np.round(stats.key_marginals(), 3).tolist(), flush=True)
     return res
@@ -592,6 +654,7 @@ def main():
     ap.add_argument("--config", default=ROOT / "configs/data.yaml")
     ap.add_argument("--fairness", action="store_true")
     ap.add_argument("--controls", action="store_true", help="array front end: val controls + attention (best_wer.pt)")
+    ap.add_argument("--frontend-stats", action="store_true", help="array v2: gate + selection weights (best_wer.pt)")
     ap.add_argument("--reload-check", action="store_true", help="adapter-only best_wer.pt: reload, val WER vs logged")
     ap.add_argument("--probe", default=None, help="comma-separated batch sizes")
     ap.add_argument("--max-steps", type=int, default=None)
@@ -610,6 +673,8 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if a.controls:
         return controls(cfg, lc, device)
+    if a.frontend_stats:
+        return frontend_stats_cli(cfg, lc, device)
     if a.reload_check:
         sys.exit(0 if reload_check(cfg, lc, device)["reload_reproduces_logged"] else 1)
     if a.fairness:
