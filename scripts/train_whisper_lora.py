@@ -60,7 +60,15 @@ def read_split(lc, split, exclude_flagged):
     h = list(lc["hydrophones"]) if lc.get("hydrophones") else lc["hydrophone"]
     from concurrent.futures import ThreadPoolExecutor
 
-    if lc.get("input_root"):       # whisper_lora_enc_das_2k: one-channel inputs {input_root}/{split}/{id}.flac
+    if lc.get("rx_root"):          # whisper_lora_cbf_2k: aligned multichannel rx {rx_root}/{split}/{id}.flac (align_rx.py)
+        rsrc = ROOT / lc["rx_root"] / split
+
+        def load(m):
+            p = rsrc / f"{m['id']}.flac"
+            if not p.exists():
+                raise FileNotFoundError(f"rx_root has no {p}")
+            return (m["id"], m["transcript"], sf.read(p, dtype="int16")[0][:, h].copy())
+    elif lc.get("input_root"):       # whisper_lora_enc_das_2k: one-channel inputs {input_root}/{split}/{id}.flac
         src = ROOT / lc["input_root"] / split  # (e.g. baselines.py delay_and_sum outputs); metadata from data_root
 
         def load(m):
@@ -101,20 +109,27 @@ def target_tokens(tok, text, n_samples, fs, timestamps):
     return [tok.sot, tok.no_timestamps] + body + [tok.eot]
 
 
+def frontend_kind(lc):
+    return (lc.get("array_frontend") or {}).get("kind")
+
+
 def shared_anchor(lc):
     """whisper_lora_array_v2_2k: the source whose normalization all log-mels share, else None (separate)."""
     fc = lc.get("array_frontend") or {}
     return fc.get("anchor", 0) if fc.get("shared_norm") else None
 
 
-def batch_tensors(batch, tok, fs, rng, p_ts, device, with_frames=False, shared_anchor=None):
+def batch_tensors(batch, tok, fs, rng, p_ts, device, with_frames=False, shared_anchor=None, spec=False):
     """Log-mels (B, 80, 3000) [or (B, M, 80, 3000) for multichannel rx] per example (Whisper's own per-utterance clamp) and padded tokens."""
     import whisper
 
     mels, seqs = [], []
     for _, text, rx in batch:
         a = torch.from_numpy(rx.astype(np.float32) / 32768.0).to(device)
-        if rx.ndim == 2:            # (T, M): each hydrophone's log-mel separately -> (M, 80, 3000)
+        if spec:                    # whisper_lora_cbf_2k: complex STFT per hydrophone -> (M, 201, 3000)
+            from src.cbf_frontend import whisper_stft
+            mels.append(whisper_stft(whisper.pad_or_trim(a.T.contiguous())))
+        elif rx.ndim == 2:          # (T, M): each hydrophone's log-mel separately -> (M, 80, 3000)
             mels.append(multichannel_log_mel(whisper.pad_or_trim(a.T.contiguous()), shared_anchor=shared_anchor))
         else:
             mels.append(whisper.log_mel_spectrogram(whisper.pad_or_trim(a)))
@@ -149,7 +164,7 @@ def enable_grad_checkpointing(model):
 
 def loss_fn(model, mel, inp, tgt, amp, frontend=None, n_frames=None):
     if frontend is not None:        # float32, outside autocast (as at inference): (B, M, 80, F) -> (B, 80, F)
-        mel = frontend(mel.float(), n_frames=n_frames)
+        mel = frontend(mel if mel.is_complex() else mel.float(), n_frames=n_frames)
     with torch.autocast("cuda", dtype=amp, enabled=mel.is_cuda):
         logits = model(mel, inp)
     return torch.nn.functional.cross_entropy(logits.float().transpose(1, 2), tgt, ignore_index=-100)
@@ -194,6 +209,9 @@ def set_lrs(opt, lr):
 def make_frontend(lc, device):
     fc = {k: v for k, v in lc["array_frontend"].items() if k not in ("lr", "gate_lr")}   # optimizer settings
     cls = ArrayFrontEndV2 if fc.get("kind") == "v2" else ArrayFrontEnd
+    if fc.get("kind") == "cbf":
+        from src.cbf_frontend import CBFFrontEnd
+        cls = CBFFrontEnd
     roots = lc.get("append_input_root")
     n_ch = len(lc["hydrophones"]) + (0 if not roots else 1 if isinstance(roots, str) else len(roots))  # + appended
     return cls(n_ch=n_ch, **fc).to(device)
@@ -215,7 +233,7 @@ def val_loss(model, items, tok, cfg, lc, device, amp, frontend=None):
     for i in range(0, len(items), lc["batch_size"]):
         mel, inp, tgt, nf = batch_tensors(items[i:i + lc["batch_size"]], tok, cfg["audio"]["fs"], rng,
                                           lc["p_timestamps"], device, with_frames=True,
-                                                shared_anchor=shared_anchor(lc))
+                                                shared_anchor=shared_anchor(lc), spec=frontend_kind(lc) == "cbf")
         k = int((tgt != -100).sum())
         tot += float(loss_fn(model, mel, inp, tgt, amp, frontend, nf)) * k
         n += k
@@ -230,8 +248,94 @@ def _save(obj, path):
 
 # --- modes -----------------------------------------------------------------------------------
 
+def fairness_cbf(cfg, lc, device):
+    """whisper_lora_cbf_2k. Exact: the init front end's log-mel = Whisper's log-mel of the mean of the aligned
+    channels (within 1e-3), and the disabled / fresh adapter reproduce the plain model's hypotheses on that mean.
+    Reported, not required: the init model's val WER vs delay_and_sum -> plain Whisper (25.357%)."""
+    import whisper
+    items4, _ = read_split(lc, "val", exclude_flagged=False)
+    mono = [(i, t, rx.astype(np.float32).mean(axis=1)) for i, t, rx in items4]
+    refs = [t for _, t, _ in items4]
+    model = load_base(cfg, device)
+    t0 = time.time()
+    plain = transcribe_all(model, mono, cfg)
+    apply_lora(model, lc)
+    set_lora_enabled(model, False)
+    off = transcribe_all(model, mono, cfg)
+    set_lora_enabled(model, True)
+    fresh = transcribe_all(model, mono, cfg)
+    set_lora_enabled(model, False)
+    torch.manual_seed(lc["seed"])
+    fe = make_frontend(lc, device).eval()
+    diff = 0.0
+    for _, _, rx in items4:
+        a = rx.astype(np.float32) / 32768.0
+        y = fe.log_mel_from_audio(a.T, padding=480000).cpu()
+        diff = max(diff, float((y - whisper.log_mel_spectrogram(torch.from_numpy(a.mean(axis=1)), padding=480000)).abs().max()))
+    arr = transcribe_all(model, items4, cfg, fe)
+    set_lora_enabled(model, True)
+    das = lc.get("fairness_reference_wer")
+    res = {"n_utts": len(items4), "das_plain_reference_wer": das,
+           "plain_mean_of_aligned_wer": corpus_wer(refs, plain), "adapter_disabled_wer": corpus_wer(refs, off),
+           "fresh_adapter_enabled_wer": corpus_wer(refs, fresh),
+           "disabled_hyps_identical_to_plain": off == plain, "fresh_hyps_identical_to_plain": fresh == plain,
+           "frontend_init_wer": corpus_wer(refs, arr), "frontend_init_hyps_equal_to_plain_mean": int(sum(a == b for a, b in zip(arr, plain))),
+           "mel_max_abs_diff": diff, "frontend_params": sum(p.numel() for p in fe.parameters()),
+           "seconds": round(time.time() - t0, 1)}
+    res["frontend_init_vs_das_points"] = None if das is None else round(100 * (res["frontend_init_wer"] - das), 3)
+    res["pass"] = bool(res["disabled_hyps_identical_to_plain"] and res["fresh_hyps_identical_to_plain"] and diff < 1e-3)
+    out = ROOT / lc["checkpoints"]
+    out.mkdir(parents=True, exist_ok=True)
+    json.dump(res, open(out / "fairness.json", "w"), indent=2)
+    print(json.dumps(res, indent=2))
+    return res
+
+
+def controls_cbf(cfg, lc, device):
+    """whisper_lora_cbf_2k val controls with best_wer.pt: normal, h0 copied into all 4 inputs, weights frozen at
+    initialization (1/4, same trained adapter); weight statistics over speech frames."""
+    from src.lora import load_adapter
+    out = ROOT / lc["checkpoints"]
+    model = load_base(cfg, device)
+    ck = load_adapter(model, out / "best_wer.pt", device, allow_frontend=True)
+    fe = load_frontend(ck["frontend"], device)
+    val, _ = read_split(lc, "val", exclude_flagged=False)
+    refs = [t for _, t, _ in val]
+    res = {"checkpoint_step": ck["step"], "logged_val_wer": ck.get("val_wer"), "n_utts": len(val)}
+    from src.cbf_frontend import whisper_stft
+    mag, re, dev_, n = np.zeros(fe.n_ch), np.zeros(fe.n_ch), np.zeros(fe.n_ch), 0
+    with torch.no_grad():
+        for _, _, rx in val:
+            spec = whisper_stft(torch.from_numpy((rx.astype(np.float32) / 32768.0).T.copy())).to(device)
+            k = len(rx) // 160
+            fe(spec[None], record=True)
+            w = fe.last_weights[0][..., :k]                                   # (C, 201, k)
+            mag += w.abs().sum((1, 2)).double().cpu().numpy()
+            re += w.real.sum((1, 2)).double().cpu().numpy()
+            dev_ += (w - 1.0 / fe.n_ch).abs().sum((1, 2)).double().cpu().numpy()
+            n += w.shape[1] * w.shape[2]
+    res["weight_stats"] = {"mean_abs_w": (mag / n).tolist(), "mean_real_w": (re / n).tolist(),
+                           "mean_abs_w_minus_init": (dev_ / n).tolist(), "init": 1.0 / fe.n_ch, "bins_x_frames": n}
+    for mode in control_modes_cbf():
+        t0 = time.time()
+        if mode == "weights_init":
+            fe0 = load_frontend(ck["frontend"], device)
+            fe0.reset_weights()
+            hyps = transcribe_all(model, val, cfg, fe0)
+        else:
+            hyps = transcribe_all(model, [(i, t, control_inputs(rx, mode)) for i, t, rx in val], cfg, fe)
+        res[mode] = corpus_wer(refs, hyps)
+        print(f"{mode:14s} val WER {100 * res[mode]:.2f}%  ({time.time() - t0:.0f}s)", flush=True)
+    res["reload_reproduces_logged"] = res["logged_val_wer"] is not None and abs(res["normal"] - res["logged_val_wer"]) < 1e-6
+    json.dump(res, open(out / "controls.json", "w"), indent=2)
+    print(json.dumps(res), flush=True)
+    return res
+
+
 def fairness(cfg, lc, device):
     """Adapter disabled (and a fresh, zero-B adapter enabled) vs the raw val reference."""
+    if frontend_kind(lc) == "cbf":
+        return fairness_cbf(cfg, lc, device)
     items4, _ = read_split(lc, "val", exclude_flagged=False)
     anchor = (lc.get("array_frontend") or {}).get("anchor", 0)     # the input the untrained model equals
     items = [(i, t, rx[:, anchor].copy()) if rx.ndim == 2 else (i, t, rx) for i, t, rx in items4]  # mono
@@ -321,7 +425,7 @@ def probe(cfg, lc, device, sizes):
                     torch.cuda.synchronize()
                     t0 = time.time()
                 mel, inp, tgt, nf = batch_tensors(items[:bs], tok, cfg["audio"]["fs"], rng, 1.0, device, with_frames=True,
-                                                shared_anchor=shared_anchor(lc))
+                                                shared_anchor=shared_anchor(lc), spec=frontend_kind(lc) == "cbf")
                 loss = loss_fn(model, mel, inp, tgt, amp, fe, nf)
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -434,7 +538,7 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
         rng = np.random.default_rng([lc["seed"], epoch, k])
         batch = [items[i] for i in order[k * bs:(k + 1) * bs]]
         mel, inp, tgt, nf = batch_tensors(batch, tok, fs, rng, lc["p_timestamps"], device, with_frames=True,
-                                                shared_anchor=shared_anchor(lc))
+                                                shared_anchor=shared_anchor(lc), spec=frontend_kind(lc) == "cbf")
         set_lrs(opt, lr_at(step))
         loss = loss_fn(model, mel, inp, tgt, amp, fe, nf)
         opt.zero_grad(set_to_none=True)
@@ -537,6 +641,11 @@ def control_modes(m, anchor=0):
     hyd = list(range(1, anchor))                 # hydrophones 1.. before the anchor; extra sources after it
     return (["normal", f"copy_{anchor}_to_{''.join(map(str, hyd))}"] + [f"copy_{anchor}_to_{k}" for k in hyd]
             + [f"copy_{anchor}_to_{k}" for k in range(anchor + 1, m)] + [f"copy_0_to_{anchor}"])
+
+
+def control_modes_cbf():
+    """whisper_lora_cbf_2k: normal, hydrophone 0 copied into all 4 inputs, weights frozen at initialization (1/4)."""
+    return ["normal", "copy_h0_all", "weights_init"]
 
 
 def control_inputs(rx, mode):
@@ -672,7 +781,7 @@ def main():
         lc[k] = yaml.safe_load(v)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if a.controls:
-        return controls(cfg, lc, device)
+        return controls_cbf(cfg, lc, device) if frontend_kind(lc) == "cbf" else controls(cfg, lc, device)
     if a.frontend_stats:
         return frontend_stats_cli(cfg, lc, device)
     if a.reload_check:

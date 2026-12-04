@@ -440,6 +440,31 @@ whisper_lora_fusion_v2_2k_pilot:  # pilot
   array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4, kind: v2, shared_norm: true, context: 5, gate_lr: 1.0e-2}
   checkpoints: checkpoints/whisper_lora_fusion_v2_2k_pilot
 
+whisper_lora_cbf_2k:  # (laptop, user 2026-12-04, overnight item 6 replacement) learned complex beamformer in Whisper's STFT
+  # domain (src/cbf_frontend.py) on per-utterance aligned hydrophones (scripts/align_rx.py = demucs_m4_aligned's alignment),
+  # weights init 1/4 (= mean of aligned spectra); encoder-only LoRA with whisper_lora_enc_das_2k's recipe
+  data_root: data/processed
+  rx_root: data/scratch/aligned4      # {split}/{id}.flac (T, 4) int16, written by align_rx.py
+  expected_excluded: 1
+  eval_every: 124
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  fairness_reference_wer: 0.25357431885621795   # delay_and_sum -> plain small.en, val (reported, not required)
+  array_frontend: {kind: cbf, d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4}
+  checkpoints: checkpoints/whisper_lora_cbf_2k
+
+whisper_lora_cbf_2k_pilot:  # pilot: --train-limit 500 --max-steps 93
+  data_root: data/processed
+  rx_root: data/scratch/aligned4
+  expected_excluded: 1
+  eval_every: 31
+  eval_wer_n: 50
+  warmup_steps: 20
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {kind: cbf, d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4}
+  checkpoints: checkpoints/whisper_lora_cbf_2k_pilot
+
 whisper_lora_array_2k_pilot:  # ~10 min pilot: --train-limit 500 --max-steps 93 (3 epochs of 31 steps)
   data_root: data/processed
   expected_excluded: 1

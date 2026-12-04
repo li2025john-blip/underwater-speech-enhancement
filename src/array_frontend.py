@@ -182,6 +182,10 @@ def array_transcribe_mel(frontend):
     dev = next(frontend.parameters()).device
 
     def log_mel(audio, n_mels=80, padding=0, device=None):
+        if hasattr(frontend, "log_mel_from_audio"):                 # whisper_lora_cbf_2k (STFT-domain front end)
+            if n_mels != frontend.config["n_mels"]:
+                raise ValueError(f"n_mels {n_mels} != front end's {frontend.config['n_mels']}")
+            return frontend.log_mel_from_audio(audio, padding)
         if n_mels != frontend.config["n_mels"]:
             raise ValueError(f"n_mels {n_mels} != front end's {frontend.config['n_mels']}")
         shape = tuple(audio.shape)
@@ -204,6 +208,12 @@ def save_state(fe):
 
 
 def load_frontend(d, device):
-    fe = (ArrayFrontEndV2 if d["config"].get("kind") == "v2" else ArrayFrontEnd)(**d["config"])
+    kind = d["config"].get("kind")
+    if kind == "cbf":
+        from src.cbf_frontend import CBFFrontEnd
+        cls = CBFFrontEnd
+    else:
+        cls = ArrayFrontEndV2 if kind == "v2" else ArrayFrontEnd
+    fe = cls(**d["config"])
     fe.load_state_dict(d["state"])
     return fe.to(device).eval()
