@@ -143,6 +143,7 @@ evaluation:                 # scripts/evaluate.py (CLAUDE.md Block 1); every met
     whisper_lora_array_dasanchor_2k: checkpoints/whisper_lora_array_dasanchor_2k/best_wer.pt  # same, residual on the delay_and_sum log-mel (laptop)
     whisper_lora_array_dasanchor_2k_s2: checkpoints/whisper_lora_array_dasanchor_2k_s2/best_wer.pt  # seed repeat (laptop, seed 231)
     whisper_lora_array_dasanchor_2k_s3: checkpoints/whisper_lora_array_dasanchor_2k_s3/best_wer.pt  # seed repeat (laptop, seed 232)
+    whisper_lora_array_v2_2k: checkpoints/whisper_lora_array_v2_2k/best_wer.pt  # v2 front end (shared norm, context, gated selection), anchor DAS (laptop)
   # fixed plot colour per method (reference categorical palette, slots 1-4 in order)
   method_colors: {raw: "#2a78d6", wiener: "#eb6834", demucs_zeroshot: "#1baf7a",
                   demucs_ft_wer: "#eda100", demucs_ft_loss: "#e87ba4",
