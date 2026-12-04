@@ -548,3 +548,28 @@ Paired differences (points, 95% CI; * = CI excludes 0):
     The matched comparison is `whisper_lora_das_2k` (encoder + decoder on delay-and-sum), when it arrives.
   - The m4_aligned alignment was designed after seeing test_unseen.
   - Single seed on both sides; the cascade seeds will follow.
+
+## Overnight queue (2026-12-04, AWS): log, deviations, rulings
+
+User decisions: step B and P2b are skipped, the GPU is used for scoring, and the instance is not touched.
+Later change from the user: `whisper_lora_cbf_2k` (a learned complex beamformer over the 4 aligned
+hydrophones + encoder LoRA) may replace `whisper_lora_enc_das_v2` as item 2f.
+- **Seed-repeat method names:** the READMEs ask for "method names = folder names". The enc_das seeds are
+  named `delay_and_sum+whisper_lora_enc_das_2k_s2` / `_s3`, consistent with the original's
+  `delay_and_sum+whisper_lora_enc_das_2k`. The audio-from prefix shows the input.
+- **`raw` val outputs** did not exist on AWS, so the first `enc_2k_s2` val check failed with a missing file.
+  They were generated with `baselines.py --method raw --splits val` (h0 copy, no processing). The enc_2k
+  seeds were then rescored in a follow-up job.
+- **Two scoring jobs share the GPU:** one job kept the T4 only about 40% busy. `update_results` now holds an
+  exclusive file lock. A 4-process test reproduced the lost-update race without the lock. The first seed
+  job had started with the old code; at the end, `results.csv` is checked for every expected
+  method × split.
+- **New evaluator input modes** (TDD, `tests/test_evaluate.py`), per the array_das / dasanchor READMEs:
+  - `rx_das`: the 4 hydrophones plus the delay_and_sum output as channel 5, int16 / 32768; length
+    mismatch raises.
+  - Controls: `rx_das_dascopy` (x[:,4] = h0), `rx_das_h0copy` (h0 into all 5) and `rx_das_das123`
+    (x[:,1:4] = delay_and_sum).
+  - Recognizer `<key>_feoff`: the same checkpoint with its front end dropped, used on mono audio.
+  - The transcript-cache hash covers both files.
+- **Tables:** `scripts/report_tables.py` writes `final_table.csv` / `.md`. Multi-seed models are shown as
+  mean ± SD; the CI columns are the original seed's.
