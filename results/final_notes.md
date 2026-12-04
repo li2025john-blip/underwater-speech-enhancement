@@ -1115,3 +1115,41 @@ Nothing frozen was modified. Existing data, splits, manifests and results files 
   - Clipping: none. rx_gain = 1 for all; no full-scale samples in rx, gap, chirp or clean; max |rx| 28,253.
   - Noise files: pink_noise_1 368, pink_noise_2 432 examples.
 - **Rsync:** `aws:~/data/processed_v2/test_unseen_pink/` (new folder), 2601 files, SHA-256 verified.
+
+### whisper_lora_array_v2_2k seed repeats: seeds 231 (_s2) and 232 (_s3) (laptop, handed to AWS 12:30)
+- **Setup:**
+  - Identical to the original (seed 230) except the seed: same data, design, recipe (encoder LoRA r 16, AdamW 5e-4, gate lr 1e-2, batch 16, 372 steps), checks and controls.
+  - Same code as the original (d0c2337), run by `scripts/run_v2_seeds.sh`.
+  - The configured training_cutoff was overridden on the CLI only; the config file is unchanged.
+  - Val only; no test set read on the laptop. Neither run was interrupted.
+- **Checks:**
+  - Step 0 = 25.36% (delay_and_sum → plain small.en) on each seed.
+  - `best_wer.pt` reloads reproduce the logged val WER exactly; peak GPU 5.89 GiB.
+- **Val WER (all 200):** "best" is the checkpoint handed off; "mean" is the mean of the evaluations at steps 124/248/372.
+
+| seed | evals 124 / 248 / 372 | best | mean | h1–h3 → das copies | front end off | gate |
+|---|---|---|---|---|---|---|
+| 230 | 22.01 / 20.26 / 19.88 | 19.88 | 20.72 | 21.20 (+1.32) | 21.66 | 0.729 |
+| 231 | 20.72 / 20.61 / 20.45 | 20.45 | 20.59 | 21.10 (+0.65) | 22.15 | 0.735 |
+| 232 | 21.58 / 20.37 / 20.74 | 20.37 | 20.90 | 21.15 (+0.78) | 21.80 | 0.709 |
+| mean ± SD | | **20.23 ± 0.31** | 20.74 ± 0.15 | +0.92 ± 0.36 | 21.87 ± 0.25 | 0.724 ± 0.014 |
+
+- **Comparisons (3 seeds each):**
+  - dasanchor: 20.89 ± 0.26 (h1–h3 → das ≤ +0.14 on every seed).
+  - das → enc_das_2k: 21.18 ± 0.37.
+  - v2 is 0.66 points better than dasanchor, about 2× the seed SD.
+- **Selection weights, all val (h0 / h1 / h2 / h3 / das):**
+  - 230: 0.226 / 0.196 / 0.199 / 0.219 / 0.160;
+  - 231: 0.240 / 0.191 / 0.185 / 0.237 / 0.146;
+  - 232: 0.223 / 0.196 / 0.194 / 0.216 / 0.170.
+  - The pattern is the same on every seed and in every SNR bin: h0 and h3 (outer elements) highest, das lowest; s2 is the most peaked at 5–10 dB.
+  - Per-SNR weights are in each seed's README.
+- **Hydrophone use is weaker than seed 230 suggested:**
+  - The h1–h3 → das cost is +0.65 and +0.78 on the new seeds, both under the 0.8 bar used for the fusion-branch rule (seed 230: +1.32).
+  - It is still 5× dasanchor's cost on every seed, so v2 does use the individual hydrophones, but by under a point.
+- **Other controls:**
+  - Single-hydrophone das copies, h1 / h2 / h3: 231 20.29 / 21.01 / 20.96; 232 20.45 / 19.91 / 20.64.
+  - h0 → anchor: 22.44 (231) and 22.42 (232).
+- **Handoff:** `checkpoints/whisper_lora_array_v2_2k_{s2,s3}/` (best_wer.pt, config, logs, controls.json, README) rsynced to AWS, SHA-256 verified.
+  - Score them like the original (5-channel `rx_das` input).
+  - Report as mean ± SD over 3 seeds, paired seed by seed against dasanchor and enc_das_2k; controls `_das123` and `_feoff` per seed.
