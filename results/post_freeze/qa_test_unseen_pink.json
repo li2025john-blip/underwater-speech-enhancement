@@ -1,0 +1,92 @@
+{
+  "split": "test_unseen_pink",
+  "n_examples": 800,
+  "n_utterances": 200,
+  "channels": [
+    "pink_1"
+  ],
+  "noise_files": {
+    "pink_noise_1": 368,
+    "pink_noise_2": 432
+  },
+  "hydrophones": [
+    "0;1;2;3"
+  ],
+  "snr": {
+    "max_abs_error_db": 3.552713678800501e-15,
+    "mean_error_db": -1.234247024875501e-16
+  },
+  "alignment": {
+    "fail": 0,
+    "fail_rate": 0.0,
+    "truncated": 0,
+    "corr_peak": {
+      "min": 0.2534823458399339,
+      "p05": 0.2883838983317877,
+      "median": 0.42891570694236153,
+      "max": 0.5269065547248467
+    },
+    "lag_samples": {
+      "min": 595,
+      "median": 665.0,
+      "max": 666
+    },
+    "residual_samples": {
+      "min": -1,
+      "max": 0,
+      "abs_le_2": 800
+    },
+    "threshold": 0.15
+  },
+  "clipping": {
+    "rx_gain_below_1": 0,
+    "rx_gain_min": 1.0,
+    "chirp_clipped_flag": 0,
+    "full_scale_samples": {
+      "rx": 0,
+      "gap": 0,
+      "chirp": 0,
+      "clean": 0
+    },
+    "max_abs_int16": {
+      "rx": 28253,
+      "gap": 6438,
+      "chirp": 8174,
+      "clean": 21106
+    }
+  },
+  "files_consistent": "800/800 rx length == clean length and M channels",
+  "gap_chirp_echo_contaminated": [
+    "True"
+  ],
+  "by_snr": {
+    "0": {
+      "n": 200,
+      "snr_err_max_abs_db": 2.410818666383218e-15,
+      "corr_peak_median": 0.3125978845806511,
+      "corr_peak_min": 0.2534823458399339,
+      "align_fail": 0
+    },
+    "5": {
+      "n": 200,
+      "snr_err_max_abs_db": 2.6645352591003757e-15,
+      "corr_peak_median": 0.4046683066617381,
+      "corr_peak_min": 0.34962932839162053,
+      "align_fail": 0
+    },
+    "10": {
+      "n": 200,
+      "snr_err_max_abs_db": 1.7763568394002505e-15,
+      "corr_peak_median": 0.4560804891172925,
+      "corr_peak_min": 0.40575326739092327,
+      "align_fail": 0
+    },
+    "20": {
+      "n": 200,
+      "snr_err_max_abs_db": 3.552713678800501e-15,
+      "corr_peak_median": 0.48619816083400214,
+      "corr_peak_min": 0.4348913577627023,
+      "align_fail": 0
+    }
+  }
+}

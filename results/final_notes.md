@@ -1089,3 +1089,29 @@ Paired differences (cbf − other; * = CI excludes 0):
   - Significantly worse on test_unseen at 0, 5 and 20 dB (+3.5*, +2.4*, +0.8*).
   - The learned Demucs enhancer on the same aligned channels does more than averaging them.
 - The alignment used here is the one designed after seeing test_unseen (see the P3a caveat).
+
+## Post-freeze (exploratory, 2026-12-04 after 11:45 PT; outputs in results/post_freeze/)
+Nothing frozen was modified. Existing data, splits, manifests and results files are unchanged; this section is append-only.
+
+### test_unseen_pink: a second held-out test set on pink_1 (laptop, rsynced to AWS 12:20)
+- **Inventory** (`results/post_freeze/channels_with_pink.csv`; the pink_1 row is identical to the one in the frozen `results/channels.csv`):
+  - pink_1: moored, Kochi Prefecture; fc 6.0 kHz, B 4.0 kHz (valid band 4–8 kHz), 24 hydrophones, 57.25 s, phi_hat tracking.
+  - 1600 delay taps at 8 kHz = **200 ms delay spread**; noise models pink_noise_1 and pink_noise_2 (pink_noise_3 belongs to pink_3, M = 21).
+  - **Usable:** B ≥ 3.6 kHz, ≥ 4 hydrophones, matching noise model. Speech occupies f_shift + [300, 3400] = 4.45–7.55 kHz, 450 Hz inside each band edge.
+- **Generation:** `data/processed_v2/test_unseen_pink/`.
+  - Same 200 test-clean utterances (test manifest) × 4 SNRs (0/5/10/20 dB) = 800 examples, hydrophones 0–3, pink_1's whole duration.
+  - Same code path and fixed definitions, chirps saved.
+  - New config key `channels.extra_test_splits`; `runs.pink` stays [] so test_unseen keeps its meaning.
+  - Seeds = SHA-256 of (base seed, "test_unseen_pink", utterance id), so the channel draws are independent of test_unseen's.
+  - The 200 clean targets are byte-identical to test_unseen's.
+- **Gap guard not changed (60 ms against the 200 ms spread):** every row has `gap_chirp_echo_contaminated = True`.
+  - Measured: gap power at 20 dB SNR is −19.82 dB relative to the same utterance at 0 dB, against −20.00 for black (pure noise).
+  - So the chirp echoes in the gap are about 34 dB below the noise at 0 dB SNR and about 14 dB below it at 20 dB: roughly 4% of the gap power in 20 dB examples.
+  - The gap still mostly measures noise, but gap-based methods (Wiener, noise FiLM) see a slight echo bias at high SNR.
+- **QA** (`results/post_freeze/qa_test_unseen_pink.json`):
+  - SNR: measured = requested within 4e-15 dB.
+  - Alignment: 0 failures, 0 truncated; corr peak min 0.25, median 0.43 (threshold 0.15; per SNR 0 → 20 dB medians 0.31 / 0.40 / 0.46 / 0.49);
+    lag 595–666 samples (37–42 ms; the search window is 0.2 s); residual −1..0 samples.
+  - Clipping: none. rx_gain = 1 for all; no full-scale samples in rx, gap, chirp or clean; max |rx| 28,253.
+  - Noise files: pink_noise_1 368, pink_noise_2 432 examples.
+- **Rsync:** `aws:~/data/processed_v2/test_unseen_pink/` (new folder), 2601 files, SHA-256 verified.
