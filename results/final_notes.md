@@ -715,3 +715,16 @@ The user's rule: the improved design "works" only if (i) array_v2's best val WER
 - Caveats:
   - Single seed for das_2k.
   - The alignment in `demucs_m4_aligned` was designed after seeing test_unseen.
+
+whisper_lora_fusion_2k (handed off 03:15): dasanchor + demucs_m4_aligned as a 6th source, seed 230.
+
+| val WER (all 200) | evaluations 124 / 248 / 372 | best | Demucs → das | h1–h3 → das |
+|---|---|---|---|---|
+| whisper_lora_fusion_2k | 22.34 / 20.69 / 21.26 | **20.69** | 22.28 (+1.59) | 20.80 (+0.11) |
+| whisper_lora_array_dasanchor_2k (s230) | 25.17 / 20.61 / 20.88 | 20.61 | – | 20.74 |
+| demucs_m4_aligned → cascade_m4a_2k (s230) | 21.12 / 20.37 / 25.60 | 20.37 | – | – |
+
+- The Demucs token is used (removing it costs 1.6 points), but adding it gives no gain over dasanchor.
+- It is also no better than the plain aligned-Demucs cascade, whose adapter differs (encoder + decoder).
+- Fairness was exact, and the reload reproduced exactly.
+- The README gives AWS the exact 6-channel input: h0–h3, delay_and_sum, demucs_m4_aligned.
