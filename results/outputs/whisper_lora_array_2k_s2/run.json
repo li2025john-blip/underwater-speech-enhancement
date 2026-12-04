@@ -1,0 +1,5 @@
+{
+ "audio_from": "rx",
+ "recognizer": "whisper_lora_array_2k_s2",
+ "checkpoint": "checkpoints/whisper_lora_array_2k_s2/best_wer.pt"
+}
