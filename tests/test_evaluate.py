@@ -407,3 +407,13 @@ def test_update_results_is_safe_across_processes(tmp_path):
         pool.map(_update_many, [(path, t) for t in "abcd"])
     got = {r["method"] for r in csv.DictReader(open(path))}
     assert got == {f"{t}{k}" for t in "abcd" for k in range(150)}
+
+
+def test_recognizer_checkpoint_resolves_feoff_suffix():
+    recs = {"lora_x": "ck/a.pt", "lora_y_feoff": "ck/explicit.pt"}
+    assert ev.recognizer_checkpoint(recs, "whisper") is None
+    assert ev.recognizer_checkpoint(recs, "lora_x") == "ck/a.pt"
+    assert ev.recognizer_checkpoint(recs, "lora_x_feoff") == "ck/a.pt"
+    assert ev.recognizer_checkpoint(recs, "lora_y_feoff") == "ck/explicit.pt"
+    with pytest.raises(KeyError):
+        ev.recognizer_checkpoint(recs, "nope_feoff")

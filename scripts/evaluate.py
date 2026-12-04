@@ -359,6 +359,15 @@ def whisper_asr(cfg):
 
 
 _RECOGNIZERS = {}
+
+
+def recognizer_checkpoint(recognizers, name):
+    """Checkpoint path of a recognizer name: None for plain 'whisper'; '<key>_feoff' -> <key>'s checkpoint."""
+    if name == "whisper":
+        return None
+    if name not in recognizers and name.endswith("_feoff"):
+        return recognizers[name[:-len("_feoff")]]
+    return recognizers[name]
 RX_MODES = ("rx", "rx_h0copy", "rx_das", "rx_das_dascopy", "rx_das_h0copy", "rx_das_das123")
 
 
@@ -376,7 +385,7 @@ def recognizer_asr(cfg, name):
             dev = "cuda" if torch.cuda.is_available() else "cpu"
             # "<key>_feoff": the same checkpoint with its array front end dropped (trained adapter on mono audio)
             feoff = name.endswith("_feoff") and name not in cfg["evaluation"]["recognizers"]
-            ck = Path(cfg["evaluation"]["recognizers"][name[:-len("_feoff")] if feoff else name])
+            ck = Path(recognizer_checkpoint(cfg["evaluation"]["recognizers"], name))
             model = whisper.load_model(cfg["whisper"]["model"], device=dev)
             info = load_adapter(model, ck if ck.is_absolute() else ROOT / ck, device=dev, allow_frontend=True)
             fe = None
@@ -426,7 +435,7 @@ def main():
     if a.method and (a.audio_from or a.recognizer):
         rec = a.recognizer or "whisper"
         register_run(outputs, a.method, a.audio_from or a.method, rec,
-                     None if rec == "whisper" else ev["recognizers"][rec])
+                     recognizer_checkpoint(ev["recognizers"], rec))
 
     if a.method:
         asr = _run_asr(cfg, outputs, a.method)
