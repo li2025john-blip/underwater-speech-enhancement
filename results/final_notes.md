@@ -932,3 +932,30 @@ Paired differences (cbf − other; * = CI excludes 0):
   - Significantly worse on test_unseen at 0, 5 and 20 dB (+3.5*, +2.4*, +0.8*).
   - The learned Demucs enhancer on the same aligned channels does more than averaging them.
 - The alignment used here is the one designed after seeing test_unseen (see the P3a caveat).
+
+### `whisper_lora_array_dasanchor_2k` over 3 seeds (overnight 2c)
+
+Seeds 230 / 231 / 232. Val checks:
+- the model: 20.69 / 20.99 / 21.07 (laptop 20.61 / 20.93 / 21.12);
+- feoff: 21.80 / 27.19 / 21.37 (laptop 21.85 / 27.19 / 21.45).
+
+| split | SNR | dasanchor | das123 control | feoff control | DAS + enc_das_2k | dasanchor − DAS, per seed |
+|---|---|---|---|---|---|---|
+| test_seen | 0 | 50.1 ± 1.8 | 49.5 ± 1.1 | 51.8 ± 2.8 | 50.6 ± 1.8 | +1.2, +1.9, −4.6* |
+| test_seen | 5 | 27.9 ± 0.4 | 28.5 ± 0.2 | 28.8 ± 1.5 | 28.5 ± 0.3 | −0.5, −0.7, −0.5 |
+| test_seen | 10 | 15.4 ± 0.5 | 15.5 ± 0.4 | 15.8 ± 0.3 | 15.7 ± 0.2 | −0.6, +0.1, −0.3 |
+| test_seen | 20 | 8.1 ± 0.3 | 8.2 ± 0.2 | 8.0 ± 0.3 | 7.7 ± 0.4 | +0.9, −0.1, +0.3 |
+| test_unseen | 0 | 37.0 ± 0.1 | 37.2 ± 0.3 | 37.4 ± 0.6 | 38.0 ± 0.3 | −0.9, −0.9, −1.3 |
+| test_unseen | 5 | 19.6 ± 0.2 | 19.7 ± 0.1 | 20.0 ± 0.6 | 19.8 ± 0.7 | −0.3, −0.7, +0.4 |
+| test_unseen | 10 | 11.1 ± 0.3 | 11.0 ± 0.3 | 11.0 ± 0.4 | 10.7 ± 0.6 | +0.4, +0.0, +0.7* |
+| test_unseen | 20 | 5.8 ± 0.1 | 5.8 ± 0.0 | 5.7 ± 0.0 | 5.7 ± 0.1 | −0.1, +0.1, +0.1 |
+
+Cells are mean ± SD over 3 seeds. The last column is the seed-by-seed paired difference (seed k vs `enc_das_2k` seed k).
+- **dasanchor ties `DAS + enc_das_2k` on all three seeds.**
+  - Two of 24 seed × point differences are significant, one in each direction.
+  - The 3-seed means differ by ≤ 1.0 point everywhere.
+- **The hydrophones are unused on every seed.** das123 is within 0.6 points of the model everywhere.
+- **The front end's correction does little on test.**
+  - feoff costs ≤ 2.9 points, and only 1 of 24 seed × point differences is significant.
+  - On val, seed 231's feoff cost 6.3 points (27.19 vs 20.93). On test the same seed loses at most 2.1, none significant.
+    The large val effect does not carry over.

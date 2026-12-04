@@ -1,0 +1,5 @@
+{
+ "audio_from": "delay_and_sum",
+ "recognizer": "whisper_lora_fusion_2k_feoff",
+ "checkpoint": "checkpoints/whisper_lora_fusion_2k/best_wer.pt"
+}

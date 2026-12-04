@@ -1,0 +1,5 @@
+{
+ "audio_from": "rx_das_das123",
+ "recognizer": "whisper_lora_array_dasanchor_2k_s3",
+ "checkpoint": "checkpoints/whisper_lora_array_dasanchor_2k_s3/best_wer.pt"
+}
