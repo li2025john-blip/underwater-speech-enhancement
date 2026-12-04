@@ -728,3 +728,24 @@ whisper_lora_fusion_2k (handed off 03:15): dasanchor + demucs_m4_aligned as a 6t
 - It is also no better than the plain aligned-Demucs cascade, whose adapter differs (encoder + decoder).
 - Fairness was exact, and the reload reproduced exactly.
 - The README gives AWS the exact 6-channel input: h0–h3, delay_and_sum, demucs_m4_aligned.
+
+### Item 6 (replacement): whisper_lora_cbf_2k, a learned complex beamformer (handed off 03:40)
+Aligned 4 hydrophones → Whisper STFT → per-frame Transformer over 4 tokens (log-magnitude, cos/sin of the phase vs h0) → complex weights
+(1/4 at init) → Σ w_c X_c → Whisper's log-mel → encoder LoRA (enc_das_2k's recipe). Seed 230.
+
+| val WER (all 200) | best | notes |
+|---|---|---|
+| mean of aligned channels → plain small.en (= init) | 23.87 | delay_and_sum → plain: 25.36 |
+| **whisper_lora_cbf_2k** | **20.74** | evaluations 21.96 / 20.74 / 24.60 |
+| weights frozen at 1/4, same adapter | 20.58 | learned weights add nothing |
+| h0 copied into all 4 | 28.57 | |
+| delay_and_sum → whisper_lora_enc_das_2k (s230) | 20.77 | |
+
+- Fairness (the user's "close, not exact"): the init log-mel equals Whisper's on the mean of the aligned channels within 2.4e-5.
+  The adapter disabled and a fresh adapter give identical hypotheses. The init model is 1.48 points *better* than delay_and_sum → plain.
+- Reload exact; the weights moved only slightly from 1/4 (mean |Δ| 0.02–0.05).
+- AWS must run `scripts/align_rx.py` on the test sets (README).
+
+### Queue end
+Every item finished by 03:40 PT: no GPU errors, no resumes, and nothing started near the 06:45 cutoff. whisper_lora_enc_das_v2 (the original item 6) was
+not run, because the user replaced it. No training ran after 03:40.
