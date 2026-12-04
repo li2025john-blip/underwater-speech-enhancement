@@ -244,3 +244,130 @@ at 7 (`compare_demucs_ft_wer_vs_demucs_film_noise.csv`).
   - the mismatch control conflates level and shape;
   - one GPU sync per forward for `film_dev`;
   - `--stop-at` is HH:MM on the same day.
+
+## P2a — LoRA-adapted Whisper (trained on the laptop; scored on AWS)
+
+### Models (no enhancer; input = hydrophone 0 of `_rx`)
+
+| method | adapters | training data | val WER (n=200) |
+|---|---|---|---|
+| `whisper_lora` | encoder + decoder: q/k/v/out (self + cross attention), fc1/fc2 | processed_v2 train, 7133 (7138 minus 5 align_fail), 9 runs | 27.41% |
+| `whisper_lora_2k` | encoder + decoder (as above), 6,488,064 params | original 2000 minus 1 align_fail = 1999 (same data as `demucs_asr`) | 27.76% |
+| `whisper_lora_enc_2k` | **encoder only** (q/k/v/out, fc1/fc2), 2,654,208 params | same 1999 | 28.41% |
+
+- Shared recipe: r 16, α 32, dropout 0.05, timestamp-format targets, AdamW 5e-4, 100 warmup steps,
+  cosine to 5e-5, batch 16, gradient checkpointing, bf16, 3 epochs, checkpoint by val WER.
+- Training logs and curves: `train_log_whisper_lora*.csv`, `train_curves_whisper_lora*.png`.
+- Fairness check (laptop): with the adapter disabled, all 200 val hypotheses are identical to plain
+  Whisper.
+- **Scoring:** `evaluate.py` gained named runs: `--method NAME --audio-from METHOD --recognizer KEY`,
+  with `evaluation.recognizers`. Loading check on AWS: `whisper_lora` gives val 27.52% vs 27.41% on
+  the laptop. The 0.11-point difference is within the 0.5-point tolerance and consistent with fp16
+  decoding differences between the RTX 5060 and the T4.
+
+### Test WER (%, families combined)
+
+| split | SNR | raw | demucs_asr | whisper_lora_2k | whisper_lora_enc_2k | whisper_lora |
+|---|---|---|---|---|---|---|
+| test_seen | 0 | 74.0 | 71.8 | 64.2 | 64.5 | 61.8 |
+| test_seen | 5 | 45.5 | 43.5 | 37.6 | 36.9 | 36.7 |
+| test_seen | 10 | 24.0 | 25.1 | 21.0 | 21.5 | 18.6 |
+| test_seen | 20 | 9.3 | 8.9 | 8.7 | 8.9 | 8.2 |
+| test_unseen | 0 | 72.2 | 60.8 | 53.2 | 51.8 | 50.9 |
+| test_unseen | 5 | 34.1 | 32.0 | 28.2 | 28.9 | 26.7 |
+| test_unseen | 10 | 17.5 | 17.5 | 15.9 | 16.0 | 13.9 |
+| test_unseen | 20 | 7.4 | 7.0 | 6.7 | 7.1 | 6.3 |
+
+- **vs raw:**
+  - `whisper_lora_2k` is significant at 0/5/10 dB on test_seen (−9.8, −8.0, −3.0) and at 0/5 dB on
+    test_unseen (−19.0, −5.9).
+  - `whisper_lora_enc_2k` is significant at 0/5/10 dB on both sets.
+  - `whisper_lora` is significant at 7 of 8 points.
+- **vs `demucs_asr`** (same 2000 training utterances): both 2k models are lower at 0/5/10 dB.
+  - Significant at 0 and 5 dB on both sets: −7.6/−5.9 seen and −7.6/−3.9 unseen for `whisper_lora_2k`.
+  - Also significant at 10 dB on test_seen.
+  - Tied at 20 dB.
+  - **Recognizer adaptation beats enhancer adaptation on the same data.**
+- **Encoder-only vs encoder+decoder:** all 8 paired intervals include zero (largest +1.4). Encoder
+  adaptation carries the gain; decoder adapters add nothing measurable.
+- **Data size** (`whisper_lora` − `whisper_lora_2k`): lower at all 8 points by 0.4–2.5, significant
+  only at 10 dB (seen −2.3, unseen −2.0).
+- **Clean-target control:** each LoRA model transcribes the clean targets, against plain Whisper's
+  4.31%. The two test sets share the same 200 test-clean utterances, so the numbers are identical.
+
+  | recognizer | WER | − plain |
+  |---|---|---|
+  | whisper_lora | 3.92 | −0.39 [−1.07, +0.27] |
+  | whisper_lora_2k | 4.47 | +0.17 [−0.77, +1.28] |
+  | whisper_lora_enc_2k | 4.64 | +0.33 [−0.25, +0.87] |
+
+  None is significant. The noisy-test gains are robustness to the channel, not learned LibriSpeech
+  text style.
+
+### Cascade without retraining: `demucs_asr + whisper_lora`
+
+| split | 0 dB | 5 dB | 10 dB | 20 dB |
+|---|---|---|---|---|
+| test_seen | 67.2 | 41.8 | 22.6 | 8.6 |
+| test_unseen | 54.7 | 31.9 | 16.6 | 6.6 |
+
+It is worse than `whisper_lora` on raw audio at 6 of 8 points (+2.7 to +5.4 at 0–10 dB,
+significant). The adapter was trained on raw received audio, and the enhanced audio is a different
+input distribution.
+
+## P3a — all M = 4 hydrophones (`demucs_m4`, trained on the laptop; scored on AWS)
+
+- **Setup:** `demucs_asr`'s recipe, with dns64's first conv widened to 4 inputs (weights copied / 4)
+  and 1999 train utterances. Effective batch 32 (2 × 16 accumulation), 112 epochs, `best_wer.pt` =
+  epoch 98, val 23.39%; the last-10 average is 24.5%. Curves: `train_curves_demucs_m4.png`.
+- **Scoring:** `baselines.py` feeds all 4 channels, float32, level-tied.
+
+### Test WER (%) with the array baselines (all plain Whisper unless named)
+
+| split | SNR | raw (h0) | h1 | h2 | h3 | best single (oracle) | delay-and-sum | demucs_m4 | demucs_m4 + whisper_lora_2k |
+|---|---|---|---|---|---|---|---|---|---|
+| test_seen | 0 | 74.0 | 82.3 | 82.2 | 71.8 | 59.1 | 61.0 | 60.9 | 56.9 |
+| test_seen | 5 | 45.5 | 44.4 | 44.2 | 44.2 | 31.5 | 32.7 | 34.1 | 32.8 |
+| test_seen | 10 | 24.0 | 24.1 | 23.1 | 25.1 | 15.0 | 19.3 | 18.0 | 18.0 |
+| test_seen | 20 | 9.3 | 8.6 | 9.5 | 9.5 | 5.7 | 7.8 | 7.9 | 8.5 |
+| test_unseen | 0 | 72.2 | 67.3 | 58.1 | 56.3 | 47.2 | 45.1 | **101.1** | **107.8** |
+| test_unseen | 5 | 34.1 | 36.8 | 30.7 | 29.8 | 23.3 | 24.1 | **95.8** | **86.9** |
+| test_unseen | 10 | 17.5 | 20.7 | 15.5 | 15.4 | 11.0 | 12.3 | **67.6** | **62.1** |
+| test_unseen | 20 | 7.4 | 7.4 | 6.2 | 7.1 | 5.4 | 6.4 | **32.8** | **30.4** |
+
+- **Best single hydrophone (`oracle_hydrophone.py`):** per test example, the hydrophone with the
+  fewest plain-Whisper word errors (ties → lowest index).
+  - **An upper bound:** it selects using the test references.
+  - Picks h0/h1/h2/h3: test_seen 355/186/140/119, test_unseen 372/102/193/133 (of 800).
+- **Delay-and-sum (`src/enhance.delay_and_sum`), my design choice:**
+  - Each channel is shifted to h0 by the integer lag maximizing |complex cross-correlation of the
+    analytic signals| (±10 ms).
+  - Its carrier phase is then aligned to h0 every 250 ms (50% Hann overlap-add), and the channels
+    are averaged.
+  - It handles sign flips (pinned by a polarity test). No training, no test-side tuning.
+  - Better than raw at all 16 points, significant at all of them (e.g. test_unseen 0 dB −27.0).
+- **`demucs_m4` on test_seen:** better than raw (−13.2/−11.5/−6.0/−1.4), `demucs_asr`,
+  `demucs_ft_wer` and `whisper_lora_2k` (significant at 5 and 10 dB: −3.5, −3.0).
+  - **But it does not differ significantly from training-free delay-and-sum at any SNR**
+    (−0.1/+1.3/−1.3/+0.1).
+  - It is worse than the oracle at 5–20 dB.
+- **`demucs_m4 + whisper_lora_2k`** (the cascade without retraining): on test_seen it is better
+  than `whisper_lora_2k` alone (−7.3, −4.8, −3.0 at 0/5/10 dB, significant) and about equal to
+  `demucs_m4`.
+
+### Finding: `demucs_m4` fails on the held-out array (test_unseen)
+- `demucs_m4` is 25–68 points *worse* than raw on test_unseen, at every SNR (significant), with
+  mostly deletions and hallucinated text.
+- **Diagnosis, from the inputs and weights only; no test-side tuning:**
+  - In the held-out black array, adjacent hydrophones are near copies with alternating polarity. The
+    mean correlation with h0 is −0.88/+0.98/−0.95.
+  - In the training families correlation decays and stays mostly positive: 0.73–0.93, 0.28–0.75,
+    −0.10–0.63.
+  - The trained first conv still effectively averages the channels: per-channel weight cosine with
+    channel 0 is 0.997, after starting from copy / 4.
+  - On black the 4-channel mean keeps 15% of h0's RMS (−16.5 dB), so the speech cancels before the
+    network sees it. In the training families the mean keeps 75–89%.
+- This is a real generalization failure across array geometry, not a scoring bug.
+- **Follow-up (user decision):** per-utterance lag + complex-phase alignment of the channels onto h0
+  before `demucs_m4` (`demucs_m4_aligned`, evaluation only). **This alignment was designed after
+  observing test_unseen.**
