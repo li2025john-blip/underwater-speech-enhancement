@@ -535,7 +535,7 @@ def controls(cfg, lc, device):
             rms.append(float((y - mels[fe.anchor])[:, :k].pow(2).mean().sqrt()))
     att = {"note": f"mean softmax weight per (layer, head, query hydrophone, key hydrophone) over val speech frames; "
                    "key_marginals = mean over queries. Attention shows what the front end mixes, not how much the "
-                   "final input relies on each input (residual on input {fe.anchor}'s log-mel + mean pool); see controls.json. "
+                   f"final input relies on each input (residual on input {fe.anchor}'s log-mel + mean pool); see controls.json. "
                    f"Inputs 0..{fe.n_ch - 1} = hydrophones, then any appended input (delay_and_sum).",
            "frames": stats.n, "matrix": stats.matrix(), "key_marginals": stats.key_marginals(),
            "residual_rms_log_mel_units": float(np.mean(rms))}
