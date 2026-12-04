@@ -229,3 +229,42 @@ def test_fairness_with_input_root_uses_evaluator_reference(tiny_root, tmp_path, 
     res = tw.fairness({}, lc, "cpu")
     assert res["raw_reference_wer"] == 0.0 and res["reference"].startswith("src.asr.transcribe")
     assert res["pass"]
+
+
+# --- whisper_lora_array_das_2k: delay-and-sum output as a 5th token -------------------------------
+
+def _das(tmp_path, split, ids_lens):
+    out = tmp_path / "das" / split
+    out.mkdir(parents=True)
+    for uid, n in ids_lens:
+        sf.write(out / f"{uid}.flac", np.full(n, -0.5), 16000, subtype="PCM_16")
+    return str(tmp_path / "das")
+
+
+def test_read_split_appends_input_root_channel(tiny_root, tmp_path):
+    root = _das(tmp_path, "train", [("train0", 8000), ("train2", 9600)])
+    lc = _lc(tiny_root, hydrophones=[0, 1, 2, 3], append_input_root=root)
+    items, _ = tw.read_split(lc, "train", True)
+    assert items[1][2].shape == (9600, 5) and np.all(items[1][2][:, 4] == -16384)
+    assert np.all(items[1][2][:, 3] == 4096)                       # hydrophones unchanged
+
+
+def test_read_split_append_length_mismatch_raises(tiny_root, tmp_path):
+    root = _das(tmp_path, "train", [("train0", 7999), ("train2", 9600)])
+    with pytest.raises(ValueError, match="length"):
+        tw.read_split(_lc(tiny_root, hydrophones=[0, 1, 2, 3], append_input_root=root), "train", True)
+
+
+def test_make_frontend_counts_appended_token():
+    lc = {"hydrophones": [0, 1, 2, 3], "append_input_root": "x", "array_frontend": FE_CFG}
+    fe = tw.make_frontend(lc, "cpu")
+    assert fe.n_ch == 5 and fe.ch_emb.shape == (5, 64)
+    assert tw.make_frontend({**lc, "append_input_root": None}, "cpu").n_ch == 4
+
+
+def test_control_modes_include_appended_token():
+    assert tw.control_modes(5) == ["normal", "copy_h0_all", "copy_h0_to_1", "copy_h0_to_2",
+                                   "copy_h0_to_3", "copy_h0_to_4"]
+    assert tw.control_modes(4) == ["normal", "copy_h0_all", "copy_h0_to_1", "copy_h0_to_2", "copy_h0_to_3"]
+    rx = np.arange(15, dtype=np.int16).reshape(3, 5)
+    assert np.array_equal(tw.control_inputs(rx, "copy_h0_to_4")[:, 4], rx[:, 0])

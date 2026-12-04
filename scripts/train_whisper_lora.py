@@ -68,6 +68,18 @@ def read_split(lc, split, exclude_flagged):
             if not p.exists():
                 raise FileNotFoundError(f"input_root has no {p}")
             return (m["id"], m["transcript"], sf.read(p, dtype="int16")[0].copy())
+    elif lc.get("append_input_root"):   # whisper_lora_array_das_2k: hydrophones + {append_input_root}/{split}/{id}.flac
+        extra = ROOT / lc["append_input_root"] / split       # as the last channel -> (T, M + 1)
+
+        def load(m):
+            rx = sf.read(d / m["rx_path"], dtype="int16")[0][:, h]
+            p = extra / f"{m['id']}.flac"
+            if not p.exists():
+                raise FileNotFoundError(f"append_input_root has no {p}")
+            y = sf.read(p, dtype="int16")[0]
+            if len(y) != len(rx):
+                raise ValueError(f"{p}: length {len(y)} != rx length {len(rx)}")
+            return (m["id"], m["transcript"], np.column_stack([rx, y]))
     else:
         def load(m):
             return (m["id"], m["transcript"], sf.read(d / m["rx_path"], dtype="int16")[0][:, h].copy())
@@ -168,7 +180,8 @@ def set_lrs(opt, lr):
 
 def make_frontend(lc, device):
     fc = {k: v for k, v in lc["array_frontend"].items() if k != "lr"}
-    return ArrayFrontEnd(n_ch=len(lc["hydrophones"]), **fc).to(device)
+    n_ch = len(lc["hydrophones"]) + (1 if lc.get("append_input_root") else 0)   # + delay-and-sum token
+    return ArrayFrontEnd(n_ch=n_ch, **fc).to(device)
 
 
 def restore_frontend(ck, frontend, opt=None):
@@ -432,7 +445,10 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
 
 # --- val controls (evaluation only, whisper_lora_array_2k) --------------------------------------
 
-CONTROL_MODES = ["normal", "copy_h0_all", "copy_h0_to_1", "copy_h0_to_2", "copy_h0_to_3"]
+def control_modes(m):
+    """normal, h0 copied into all inputs, then h0 copied into each other input k (k = M-1 is the
+    delay-and-sum token in whisper_lora_array_das_2k)."""
+    return ["normal", "copy_h0_all"] + [f"copy_h0_to_{k}" for k in range(1, m)]
 
 
 def control_inputs(rx, mode):
@@ -479,7 +495,7 @@ def controls(cfg, lc, device):
     val, _ = read_split(lc, "val", exclude_flagged=False)
     refs = [t for _, t, _ in val]
     res = {"checkpoint_step": ck["step"], "logged_val_wer": ck.get("val_wer"), "n_utts": len(val)}
-    for mode in CONTROL_MODES:
+    for mode in control_modes(fe.n_ch):
         t0 = time.time()
         hyps = transcribe_all(model, [(i, t, control_inputs(rx, mode)) for i, t, rx in val], cfg, fe)
         res[mode] = corpus_wer(refs, hyps)
