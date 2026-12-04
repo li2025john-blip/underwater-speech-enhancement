@@ -54,3 +54,21 @@ same 193 min as P1a/P1b.
 
 ## Not in scope here
 P2b (only if time remains, after asking); scoring `whisper_lora_array_2k` when it arrives.
+
+## Revision 2026-12-04 03:10 UTC (user decision after the demucs_m4 test_unseen failure)
+- **Finding (from test scoring):** in the held-out black array, adjacent hydrophones are near copies
+  with alternating polarity (corr with h0 −0.88/+0.98/−0.95). demucs_m4's first conv still averages the
+  channels, so speech cancels (the 4-channel mean keeps 15% of h0's RMS). **The alignment below was
+  designed after observing test_unseen;** this is recorded in final_notes.md.
+- **A. `demucs_m4_aligned` (evaluation only, the existing checkpoint).** Per utterance, each hydrophone k
+  is shifted by the integer lag and rotated by the single complex phase of the peak of the analytic
+  cross-correlation with h0 (|lag| ≤ `baselines.align.max_lag_ms`, peak chosen by magnitude, so a sign
+  flip is a phase of π). Then the existing demucs_m4 runs on the aligned 4 channels. Nothing is tuned on
+  test data. Scored paired against demucs_m4, raw, best_single_hydrophone and delay_and_sum. Report
+  before continuing.
+- `delay_and_sum` already picks the lag by |complex correlation| and aligns phase per 250 ms, so it
+  handles sign and phase (pinned by a polarity-flip test).
+- **B (if A repairs test_unseen): P3b = `demucs_m4_aligned_large`.** demucs_m4's config on processed_v2
+  train (minus the 5 align_fail), with the same alignment at training and inference plus a random phase
+  rotation per hydrophone as augmentation. If A doesn't repair test_unseen: report and wait.
+- **C.** Step 4 (cascade LoRA) uses the aligned model if B goes ahead; otherwise it is skipped. **P2b is dropped.**
