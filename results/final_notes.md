@@ -371,3 +371,55 @@ input distribution.
 - **Follow-up (user decision):** per-utterance lag + complex-phase alignment of the channels onto h0
   before `demucs_m4` (`demucs_m4_aligned`, evaluation only). **This alignment was designed after
   observing test_unseen.**
+
+### Follow-up: channel alignment (`demucs_m4_aligned`, evaluation only, designed after seeing test_unseen)
+- **Method:** per utterance, each hydrophone is shifted by the integer lag and rotated by the single
+  complex phase of the peak of the analytic cross-correlation with h0 (|lag| ≤ 10 ms; the peak is
+  chosen by magnitude, so a sign flip is a phase of π). Then the unchanged `demucs_m4` checkpoint
+  runs. Nothing is tuned (`src/enhance.align_channels`).
+- **Val (training families, n=200):** 22.8% aligned vs 23.3% unaligned, so alignment does not hurt
+  where the arrays are positively correlated.
+
+| split | SNR | raw | delay-and-sum | best single (oracle) | demucs_m4 | **demucs_m4_aligned** |
+|---|---|---|---|---|---|---|
+| test_seen | 0 | 74.0 | 61.0 | 59.1 | 60.9 | **53.7** |
+| test_seen | 5 | 45.5 | 32.7 | 31.5 | 34.1 | **31.2** |
+| test_seen | 10 | 24.0 | 19.3 | 15.0 | 18.0 | 16.4 |
+| test_seen | 20 | 9.3 | 7.8 | 5.7 | 7.9 | 7.3 |
+| test_unseen | 0 | 72.2 | 45.1 | 47.2 | 101.1 | **40.7** |
+| test_unseen | 5 | 34.1 | 24.1 | 23.3 | 95.8 | **21.5** |
+| test_unseen | 10 | 17.5 | 12.3 | 11.0 | 67.6 | **10.7** |
+| test_unseen | 20 | 7.4 | 6.4 | 5.4 | 32.8 | 5.8 |
+
+- **Alignment repairs test_unseen:** −60.4/−74.3/−57.0/−27.1 vs `demucs_m4`, all significant.
+- **vs delay-and-sum:** lower at all 8 points.
+  - Significant at all 4 unseen SNRs: −4.4, −2.6, −1.7, −0.6.
+  - Significant at seen 0 and 10 dB: −7.3, −2.9.
+- **vs raw:** significant at all 8 points.
+- **vs the oracle best single hydrophone:** better at 0 dB on both sets (−5.4, −6.5); tied at 5–10 dB;
+  worse at seen 20 dB (+1.7).
+- **On test_seen alignment also helps** (−7.2/−2.8/−1.6 at 0/5/10 dB vs `demucs_m4`). Even the
+  training arrays have inter-hydrophone phase offsets that the averaging first conv loses.
+
+### Cascades without retraining: delay-and-sum → LoRA Whisper (evaluation only)
+
+| split | SNR | whisper_lora_2k (raw) | demucs_m4 + lora_2k | delay-and-sum | **DAS + lora_2k** | DAS + lora_enc_2k |
+|---|---|---|---|---|---|---|
+| test_seen | 0 | 64.2 | 56.9 | 61.0 | **50.3** | 53.7 |
+| test_seen | 5 | 37.6 | 32.8 | 32.7 | **27.1** | 27.7 |
+| test_seen | 10 | 21.0 | 18.0 | 19.3 | **15.0** | 16.2 |
+| test_seen | 20 | 8.7 | 8.5 | 7.8 | **7.3** | 7.9 |
+| test_unseen | 0 | 53.2 | 107.8 | 45.1 | **36.7** | 37.4 |
+| test_unseen | 5 | 28.2 | 86.9 | 24.1 | **18.4** | 19.3 |
+| test_unseen | 10 | 15.9 | 62.1 | 12.3 | **11.1** | 11.5 |
+| test_unseen | 20 | 6.7 | 30.4 | 6.4 | 6.2 | **6.1** |
+
+- **`delay_and_sum + whisper_lora_2k`:**
+  - vs `whisper_lora_2k` on raw: significant at 7 of 8 points (0 dB: seen −13.9, unseen −16.5).
+  - vs `demucs_m4 + whisper_lora_2k`: significant at all 8 points (seen −6.6/−5.7/−3.0/−1.2).
+  - vs delay-and-sum alone: significant at 0–10 dB seen and 0–5 dB unseen.
+  - vs raw: significant at 7 of 8 points.
+- **`delay_and_sum + whisper_lora_enc_2k`:** similar but slightly weaker. vs `whisper_lora_2k` on raw
+  it is significant at 6 of 8 points.
+- **Unlike `demucs_asr`'s output, delay-and-sum output combines well with LoRA trained on raw single
+  hydrophones:** the beamformed signal stays close to the raw distribution, only cleaner.
