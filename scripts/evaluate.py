@@ -16,6 +16,7 @@ Writes: results.csv rows for (method, split) are replaced; wer_vs_snr.png is red
 import argparse
 import csv
 import hashlib
+import json
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -89,16 +90,37 @@ def _cached(cache, todo_ids, compute, path, fields, sha):
         write_csv(path, [cache[k] for k in sorted(cache)], fields)
 
 
+def register_run(outputs_root, name, audio_from, recognizer, checkpoint=None):
+    """Named run: score outputs/<audio_from> audio with `recognizer`, caching under outputs/<name>.
+    Written once; re-registering the name with different values raises."""
+    run = {"audio_from": audio_from, "recognizer": recognizer, "checkpoint": checkpoint}
+    path = Path(outputs_root) / name / "run.json"
+    old = read_run(outputs_root, name)
+    if old is not None and old != run:
+        raise ValueError(f"{path} already defines {old}, not {run}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(run, indent=1) + "\n")
+    return run
+
+
+def read_run(outputs_root, name):
+    path = Path(outputs_root) / name / "run.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
 def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False):
     """Per-example dicts: id, family, snr_db, errors, words, stoi, si_sdr_pc.
 
-    asr(list of (id, audio)) -> list of hypothesis strings.
+    asr(list of (id, audio)) -> list of hypothesis strings. A named run (run.json) reads its audio
+    from outputs/<audio_from> and keeps its caches under outputs/<method>.
     """
     from pystoi import stoi
 
     ev, fs = cfg["evaluation"], cfg["audio"]["fs"]
     meta = read_csv(Path(data_root) / split / "metadata.csv")
-    out = Path(outputs_root) / method / split
+    run = read_run(outputs_root, method)
+    cache_dir = Path(outputs_root) / method / split
+    out = Path(outputs_root) / (run["audio_from"] if run else method) / split
     missing = [m["id"] for m in meta if not (out / f"{m['id']}.flac").exists()]
     if missing:
         raise FileNotFoundError(f"{len(missing)} of {len(meta)} outputs missing in {out} "
@@ -125,9 +147,14 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     for i in by_id:          # validate every file before spending GPU time
         audio(i)
 
-    tpath, spath = out / "transcripts.csv", out / "signal_metrics.csv"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tpath, spath = cache_dir / "transcripts.csv", cache_dir / "signal_metrics.csv"
     tcache = {} if force else _load_cache(tpath)
     scache = {} if force else _load_cache(spath)
+    if run and not force:                     # same audio -> same signal metrics: seed from its folder
+        for i, r in _load_cache(out / "signal_metrics.csv").items():
+            if i not in scache or scache[i]["audio_sha1"] != sha.get(i):
+                scache[i] = r
     stale = lambda cache: [i for i in by_id if i not in cache or cache[i]["audio_sha1"] != sha[i]]
 
     _cached(tcache, stale(tcache), lambda ids: [{"hypothesis": h} for h in asr([(i, audio(i)[0]) for i in ids])],
@@ -296,6 +323,36 @@ def whisper_asr(cfg):
     return lambda items: transcribe([a for _, a in items], cfg)
 
 
+_RECOGNIZERS = {}
+
+
+def recognizer_asr(cfg, name):
+    """'whisper' = plain small.en; otherwise a key of evaluation.recognizers (a LoRA best_wer.pt) loaded
+    into a fresh small.en. Loaded lazily, on the first stale transcript."""
+    if name == "whisper":
+        return whisper_asr(cfg)
+
+    def asr(items):
+        if name not in _RECOGNIZERS:
+            import torch
+            import whisper
+            from src.lora import load_adapter
+            dev = "cuda" if torch.cuda.is_available() else "cpu"
+            ck = Path(cfg["evaluation"]["recognizers"][name])
+            model = whisper.load_model(cfg["whisper"]["model"], device=dev)
+            info = load_adapter(model, ck if ck.is_absolute() else ROOT / ck, device=dev)
+            print(f"recognizer {name}: {ck} (step {info.get('step')})", flush=True)
+            _RECOGNIZERS[name] = model
+        from src.asr import transcribe
+        return transcribe([a for _, a in items], cfg, model=_RECOGNIZERS[name])
+    return asr
+
+
+def _run_asr(cfg, outputs, name):
+    run = read_run(outputs, name)
+    return recognizer_asr(cfg, run["recognizer"] if run else "whisper")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--method", help="method folder under --outputs to score")
@@ -307,6 +364,9 @@ def main():
     ap.add_argument("--results", default=None, help="results CSV (default: evaluation.results_csv)")
     ap.add_argument("--figure", default=None, help="WER-vs-SNR figure (default: evaluation.figure)")
     ap.add_argument("--force", action="store_true", help="recompute cached transcripts and signal metrics")
+    ap.add_argument("--audio-from", default=None, help="named run: audio from this method folder (with --method)")
+    ap.add_argument("--recognizer", default=None,
+                    help="named run: 'whisper' or a key of evaluation.recognizers (LoRA checkpoint)")
     a = ap.parse_args()
     if bool(a.method) == bool(a.compare):
         ap.error("give exactly one of --method or --compare")
@@ -316,9 +376,13 @@ def main():
     outputs = Path(a.outputs or ROOT / ev["outputs"])
     results = Path(a.results or ROOT / ev["results_csv"])
     figure = Path(a.figure or ROOT / ev["figure"])
-    asr = whisper_asr(cfg)
+    if a.method and (a.audio_from or a.recognizer):
+        rec = a.recognizer or "whisper"
+        register_run(outputs, a.method, a.audio_from or a.method, rec,
+                     None if rec == "whisper" else ev["recognizers"][rec])
 
     if a.method:
+        asr = _run_asr(cfg, outputs, a.method)
         rows = []
         for split in a.splits:
             print(f"[{a.method} {split}]", flush=True)
@@ -333,10 +397,11 @@ def main():
         print(f"wrote {results} and {figure}")
     else:
         A, B = a.compare
+        asr_a, asr_b = _run_asr(cfg, outputs, A), _run_asr(cfg, outputs, B)
         rows = []
         for split in a.splits:
-            pa = score_examples(A, split, cfg, data, outputs, asr, a.force)
-            pb = score_examples(B, split, cfg, data, outputs, asr, a.force)
+            pa = score_examples(A, split, cfg, data, outputs, asr_a, a.force)
+            pb = score_examples(B, split, cfg, data, outputs, asr_b, a.force)
             rows += compare_methods(A, pa, B, pb, split, cfg)
         path = results.parent / f"compare_{A}_vs_{B}.csv"
         write_csv(path, rows, COMPARE_FIELDS)

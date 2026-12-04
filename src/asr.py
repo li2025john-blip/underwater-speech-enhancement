@@ -16,18 +16,19 @@ def whisper_model(cfg):
     return _MODEL["model"]
 
 
-def transcribe(audios, cfg):
-    """Transcribe 16 kHz mono float arrays: small.en, temperature 0, en, no previous-text context."""
-    import torch
-    import whisper
+def transcribe(audios, cfg, model=None):
+    """Transcribe 16 kHz mono float arrays: small.en, temperature 0, en, no previous-text context.
 
+    model: another Whisper model (e.g. LoRA-adapted) decoded with the same call; default the shared one."""
     wc = cfg["whisper"]
-    whisper_model(cfg)
+    if model is None:
+        model = whisper_model(cfg)
+    fp16 = hasattr(model, "parameters") and next(model.parameters()).device.type == "cuda"
     out = []
     for a in audios:
-        r = _MODEL["model"].transcribe(np.asarray(a, dtype=np.float32), temperature=wc["temperature"],
-                                       language=wc["language"],
-                                       condition_on_previous_text=wc["condition_on_previous_text"],
-                                       fp16=_MODEL["fp16"])
+        r = model.transcribe(np.asarray(a, dtype=np.float32), temperature=wc["temperature"],
+                             language=wc["language"],
+                             condition_on_previous_text=wc["condition_on_previous_text"],
+                             fp16=fp16)
         out.append(r["text"])
     return out

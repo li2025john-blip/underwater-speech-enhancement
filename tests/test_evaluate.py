@@ -206,3 +206,66 @@ def test_identical_outputs_are_transcribed_once(setup):
     by = {p["id"]: p for p in per}
     a, b = by["purple-u1_snr+0"], by["purple-u1_snr+10"]
     assert (a["stoi"], a["si_sdr_pc"], a["errors"]) == (b["stoi"], b["si_sdr_pc"], b["errors"])
+
+
+# --- named runs: audio from one method folder, recognizer of the run's own ------------------
+
+def test_named_run_reads_audio_from_other_method_and_caches_under_its_name(setup):
+    tmp, data, outputs, rows = setup
+    ev.register_run(outputs, "raw+lora", audio_from="raw", recognizer="whisper_lora")
+    per, asr = score(setup, method="raw+lora")
+    base, _ = score(setup)
+    assert [p["errors"] for p in per] == [p["errors"] for p in base] and len(asr.calls) == len(rows)
+    assert (outputs / "raw+lora" / "test_seen" / "transcripts.csv").exists()
+    assert not list((outputs / "raw+lora" / "test_seen").glob("*.flac"))
+
+
+def test_named_run_reuses_signal_metrics_of_its_audio(setup, monkeypatch):
+    tmp, data, outputs, rows = setup
+    score(setup)                                             # raw: computes and caches signal metrics
+    ev.register_run(outputs, "raw+lora", audio_from="raw", recognizer="whisper_lora")
+    monkeypatch.setattr(ev, "si_sdr_pc", lambda *a, **k: (_ for _ in ()).throw(AssertionError("recomputed")))
+    per, _ = score(setup, method="raw+lora")
+    assert len(per) == len(rows)
+
+
+def test_register_run_conflict_raises(setup):
+    tmp, data, outputs, rows = setup
+    ev.register_run(outputs, "x", audio_from="raw", recognizer="whisper_lora")
+    ev.register_run(outputs, "x", audio_from="raw", recognizer="whisper_lora")      # same: fine
+    with pytest.raises(ValueError):
+        ev.register_run(outputs, "x", audio_from="raw", recognizer="whisper_lora_2k")
+    assert ev.read_run(outputs, "x")["recognizer"] == "whisper_lora" and ev.read_run(outputs, "raw") is None
+
+
+def test_named_run_redoes_transcript_when_audio_changes(setup):
+    tmp, data, outputs, rows = setup
+    ev.register_run(outputs, "raw+lora", audio_from="raw", recognizer="whisper_lora")
+    score(setup, method="raw+lora")
+    write_outputs(tmp, "raw", rows[:1], noise=0.2)           # change one source file
+    _, asr = score(setup, method="raw+lora")
+    assert asr.calls == [rows[0]["id"]]
+
+
+def test_compare_resolves_named_runs(setup, monkeypatch):
+    tmp, data, outputs, rows = setup
+    ev.register_run(outputs, "raw+lora", audio_from="raw", recognizer="whisper_lora")
+    seen = []
+    monkeypatch.setattr(ev, "recognizer_asr", lambda cfg, name: seen.append(name) or FakeASR(rows))
+    monkeypatch.setattr(sys, "argv", ["evaluate.py", "--compare", "raw", "raw+lora", "--splits", "test_seen",
+                                      "--data", str(data), "--outputs", str(outputs),
+                                      "--results", str(tmp / "results.csv")])
+    ev.main()
+    assert seen == ["whisper", "whisper_lora"]
+    assert (tmp / "compare_raw_vs_raw+lora.csv").exists()
+
+
+def test_transcribe_uses_given_model():
+    sys.path.insert(0, str(ROOT))
+    from src.asr import transcribe
+
+    class M:
+        def transcribe(self, a, **kw):
+            assert kw["temperature"] == 0.0 and kw["language"] == "en" and kw["condition_on_previous_text"] is False
+            return {"text": f"n{len(a)}"}
+    assert transcribe([np.zeros(5), np.zeros(7)], CFG, model=M()) == ["n5", "n7"]

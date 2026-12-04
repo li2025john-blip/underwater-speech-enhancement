@@ -123,6 +123,10 @@ evaluation:                 # scripts/evaluate.py (CLAUDE.md Block 1); every met
   n_bootstrap: 1000         # utterance resamples, seeded from `seed` + group key
   ci: 0.95                  # percentile interval
   stoi_extended: false
+  recognizers:              # LoRA-adapted small.en (P2a, trained on the laptop); evaluate.py --recognizer <key>
+    whisper_lora: checkpoints/whisper_lora/best_wer.pt               # enc+dec LoRA, processed_v2 train (7133)
+    whisper_lora_2k: checkpoints/whisper_lora_2k/best_wer.pt         # enc+dec LoRA, original 2000 (1999)
+    whisper_lora_enc_2k: checkpoints/whisper_lora_enc_2k/best_wer.pt # encoder-only LoRA, original 2000
   # fixed plot colour per method (reference categorical palette, slots 1-4 in order)
   method_colors: {raw: "#2a78d6", wiener: "#eb6834", demucs_zeroshot: "#1baf7a",
                   demucs_ft_wer: "#eda100", demucs_ft_loss: "#e87ba4",
