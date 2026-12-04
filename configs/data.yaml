@@ -130,6 +130,7 @@ evaluation:                 # scripts/evaluate.py (CLAUDE.md Block 1); every met
     whisper_lora_array_2k: checkpoints/whisper_lora_array_2k/best_wer.pt   # array front end + encoder LoRA (laptop)
     whisper_lora_enc_das_2k: checkpoints/whisper_lora_enc_das_2k/best_wer.pt  # encoder LoRA trained on delay_and_sum (laptop)
     whisper_lora_cascade_m4a_2k: checkpoints/whisper_lora_cascade_m4a_2k/best_wer.pt  # enc+dec LoRA on demucs_m4_aligned (AWS)
+    whisper_lora_das_2k: checkpoints/whisper_lora_das_2k/best_wer.pt  # enc+dec LoRA on delay_and_sum (laptop)
     whisper_lora_cascade_m4a_2k_s2: checkpoints/whisper_lora_cascade_m4a_2k_s2/best_wer.pt  # seed repeat (laptop, seed 231)
     whisper_lora_cascade_m4a_2k_s3: checkpoints/whisper_lora_cascade_m4a_2k_s3/best_wer.pt  # seed repeat (laptop, seed 232)
     whisper_lora_enc_2k_s2: checkpoints/whisper_lora_enc_2k_s2/best_wer.pt  # seed repeat (laptop, seed 231)
