@@ -76,6 +76,16 @@ All numbers are test WER in % (families combined) at 0 / 5 / 10 / 20 dB, or pair
   rest on patterns across SNRs and seeds.
 - **0 dB corpus WER is sensitive to a few hallucinated long hypotheses** (WER > 100% on single utterances), hence the
   wide CIs at 0 dB (e.g. raw unseen [62.2, 85.2]).
+- **STOI / si_sdr_pc for array, fusion and control rows are hydrophone-0 metrics.** These rows are recognizer-side
+  methods (the model hears the whole array, or a control of it), and their signal columns are computed on raw h0.
+  `rx_aligned` rows use aligned h0, which is identical up to rounding. Compare those columns only between enhancer rows.
+- **Code review of the overnight evaluator changes:** a fresh reviewer read `evaluate.py`, `report_tables.py` and
+  `plot_report.py` against the handoff READMEs. It found nothing Critical or Important. Its minor notes:
+  - The transcript cache is keyed by audio, not checkpoint contents. This is harmless here; no checkpoint was retrained in place.
+  - `_feoff` with a multi-channel input is unguarded. No run does this.
+  - Two processes scoring the same method could share a temp file. That never happened: each `--compare` only read
+    caches that were already complete.
+  - The two other notes are the signal-metric semantics above and an edge case in seed pooling.
 - **Nothing in the overnight queue needed a skipped "ask the user" item:**
   - no data under `data/` was overwritten;
   - the new folders are `data/scratch/aligned4` and `results/outputs/raw/val`;
