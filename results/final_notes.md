@@ -605,3 +605,15 @@ resume from `latest.pt` at the last epoch boundary (`overnight_lib.sh: train_ret
 - On every seed, replacing h1–h3 with delay-and-sum copies changes val WER by ≤ 0.14 points, so the hydrophones are not used.
 - Turning the front end off costs 1.2 / 6.3 / 0.3 points, depending on how much each seed's adapter relies on the front end's correction.
 - Neither seed run was interrupted, and both reloads reproduced exactly.
+
+### Item 2: whisper_lora_cascade_m4a_2k seeds 231 / 232 (handed off 01:55)
+| model (val WER, all 200) | best: mean ± SD over seeds 230/231/232 | mean of evaluations |
+|---|---|---|
+| demucs_m4_aligned → whisper_lora_cascade_m4a_2k (enc + dec LoRA) | 20.43 ± 0.11 (20.37 AWS / 20.56 / 20.37) | 21.28 ± 0.94 |
+| delay_and_sum → whisper_lora_enc_das_2k (enc LoRA) | 21.18 ± 0.37 | 22.22 ± 0.83 |
+
+- Seed 230 was trained on the AWS T4 and seeds 231/232 on the laptop. Train losses agree within 0.01, and the laptop
+  fairness check reproduces AWS's 22.849% exactly, so there is no sign of a hardware effect. AWS seed 230's 25.60% at
+  step 372 does not recur on the laptop seeds (20.99 / 20.80).
+- The cascade leads seed by seed by 0.4–1.1 points on val, but its adapter type differs (encoder + decoder). Item 3 removes that difference.
+- Both reloads reproduced exactly.
