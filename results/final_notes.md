@@ -665,3 +665,24 @@ Paired differences (array_das_2k − other; * = 95% CI excludes 0):
 
 The laptop's diagnosis is consistent with this: a small residual on h0's log-mel can only nudge h0
 toward the delay-and-sum features. The dasanchor variant (residual on the delay-and-sum log-mel) tests that.
+
+### Item 4: whisper_lora_array_v2_2k (handed off 02:50)
+dasanchor + three front-end changes: shared normalization, ±5-frame Conv1d context, and gated softmax selection
+(gate initialized to 0, own lr 1e-2). Seed 230.
+
+| val WER (all 200) | evaluations 124 / 248 / 372 | best | h1–h3 → das copies | front end off |
+|---|---|---|---|---|
+| whisper_lora_array_v2_2k | 22.01 / 20.26 / 19.88 | **19.88** | 21.20 (+1.32) | 21.66 |
+| whisper_lora_array_dasanchor_2k (s230) | 25.17 / 20.61 / 20.88 | 20.61 | 20.74 (+0.13) | 21.85 |
+
+- **Gate:** 0.73 after training. In the pilot it reached 0.19 by step 31, while the selection weights stayed at 0.200 ± 0.001.
+- **Selection weights** (all val, h0..h3, das): 0.226 / 0.196 / 0.199 / 0.219 / 0.160. They vary little with SNR (full table in the README).
+- **v2 uses the hydrophones, and dasanchor does not.** Single-hydrophone replacements cost little or help (h1 → 19.29, h2 → 19.50, h3 → 20.53),
+  so the use is joint.
+- Shared normalization: Whisper's log-mel is absolute, so only the floor changes (see the design calls above).
+
+### Item 5: fusion branch → `whisper_lora_fusion_2k` (dasanchor's design + Demucs token)
+The user's rule: the improved design "works" only if (i) array_v2's best val WER ≤ 20.61 − 1.0, and (ii) h1–h3 → das copies raise it by ≥ 0.8.
+- (i) **fails:** 19.88 is 0.73 better, not 1.0.
+- (ii) **holds:** +1.32.
+- So the improved design was not applied to fusion. Decided automatically by `run_overnight_b.sh` (`logs/fusion_branch.json`).
