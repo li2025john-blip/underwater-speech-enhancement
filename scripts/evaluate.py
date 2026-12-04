@@ -124,17 +124,20 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     # the control separating the extra hydrophones from the front end's added parameters)
     # "rx_das*": the 4 hydrophones plus outputs/delay_and_sum/{id}.flac as a 5th channel (whisper_lora_array_das_2k,
     # dasanchor); _dascopy: x[:, 4] = x[:, 0]; _h0copy: h0 into all 5; _das123: x[:, 1:4] = x[:, 4]
+    # "rx_das_m4a*": + outputs/demucs_m4_aligned/{id}.flac as channel 6 (whisper_lora_fusion_2k); _demucs2das: x[:, 5] = x[:, 4]
     mode = run["audio_from"] if run else None
     multi = mode in RX_MODES
-    das = multi and mode.startswith("rx_das")
+    appended = (["delay_and_sum"] if multi and mode.startswith("rx_das") else []) + \
+               (["demucs_m4_aligned"] if multi and mode.startswith("rx_das_m4a") else [])
     by_id = {m["id"]: m for m in meta}
     if multi:
         out = Path(data_root) / split
         path_of = {i: out / m["rx_path"] for i, m in by_id.items()}
-        das_of = {i: Path(outputs_root) / "delay_and_sum" / split / f"{i}.flac" for i in by_id} if das else {}
-        missing = [i for i, p in das_of.items() if not p.exists()]
-        if missing:
-            raise FileNotFoundError(f"{len(missing)} delay_and_sum outputs missing (e.g. {das_of[missing[0]]})")
+        extra_of = {src: {i: Path(outputs_root) / src / split / f"{i}.flac" for i in by_id} for src in appended}
+        for src, paths in extra_of.items():
+            missing = [i for i, p in paths.items() if not p.exists()]
+            if missing:
+                raise FileNotFoundError(f"{len(missing)} {src} outputs missing (e.g. {paths[missing[0]]})")
     else:
         out = Path(outputs_root) / (run["audio_from"] if run else method) / split
         path_of = {i: out / f"{i}.flac" for i in by_id}
@@ -142,7 +145,7 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     if missing:
         raise FileNotFoundError(f"{len(missing)} of {len(meta)} outputs missing in {out} "
                                 f"(e.g. {path_of[missing[0]].name})")
-    sha = {i: hashlib.sha1(p.read_bytes() + (das_of[i].read_bytes() if das else b"")).hexdigest()
+    sha = {i: hashlib.sha1(p.read_bytes() + b"".join(extra_of[src][i].read_bytes() for src in appended)).hexdigest()
            for i, p in path_of.items()}
     clean_cache = {}
 
@@ -151,17 +154,19 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
         x, f = sf.read(path_of[i], dtype="int16" if multi else "float64")
         if multi:
             x = x.astype(np.float32) / 32768.0           # as the array recognizer was trained and validated
-            if das:
-                d = sf.read(das_of[i], dtype="int16")[0].astype(np.float32) / 32768.0
+            for src in appended:
+                d = sf.read(extra_of[src][i], dtype="int16")[0].astype(np.float32) / 32768.0
                 if len(d) != len(x):
-                    raise ValueError(f"{das_of[i]}: length {len(d)} != rx length {len(x)}")
+                    raise ValueError(f"{extra_of[src][i]}: length {len(d)} != rx length {len(x)}")
                 x = np.column_stack([x, d])
             if mode.endswith("h0copy"):
                 x = np.repeat(x[:, :1], x.shape[1], axis=1)
             elif mode == "rx_das_dascopy":
                 x[:, 4] = x[:, 0]
-            elif mode == "rx_das_das123":
+            elif mode in ("rx_das_das123", "rx_das_m4a_das123"):
                 x[:, 1:4] = x[:, 4:5]
+            elif mode == "rx_das_m4a_demucs2das":
+                x[:, 5] = x[:, 4]
             x = x if all_channels else x[:, 0].astype(np.float64)
         elif x.ndim == 2 and x.shape[1] == 1:
             x = x[:, 0]
@@ -368,7 +373,8 @@ def recognizer_checkpoint(recognizers, name):
     if name not in recognizers and name.endswith("_feoff"):
         return recognizers[name[:-len("_feoff")]]
     return recognizers[name]
-RX_MODES = ("rx", "rx_h0copy", "rx_das", "rx_das_dascopy", "rx_das_h0copy", "rx_das_das123")
+RX_MODES = ("rx", "rx_h0copy", "rx_das", "rx_das_dascopy", "rx_das_h0copy", "rx_das_das123",
+            "rx_das_m4a", "rx_das_m4a_demucs2das", "rx_das_m4a_das123")
 
 
 def recognizer_asr(cfg, name):

@@ -417,3 +417,24 @@ def test_recognizer_checkpoint_resolves_feoff_suffix():
     assert ev.recognizer_checkpoint(recs, "lora_y_feoff") == "ck/explicit.pt"
     with pytest.raises(KeyError):
         ev.recognizer_checkpoint(recs, "nope_feoff")
+
+
+# --- rx + delay_and_sum + demucs_m4_aligned (whisper_lora_fusion_2k) ------------------------------
+
+def test_rx_das_m4a_six_channels_in_order_and_controls(setup):
+    tmp, data, outputs, rows = setup
+    write_outputs(tmp, "demucs_m4_aligned", rows, noise=0.04)
+    for mode, want in (("rx_das_m4a", lambda rx, d, m: np.column_stack([rx, d, m])),
+                       ("rx_das_m4a_demucs2das", lambda rx, d, m: np.column_stack([rx, d, d])),
+                       ("rx_das_m4a_das123", lambda rx, d, m: np.column_stack([rx[:, :1], np.repeat(d[:, None], 4, 1), m]))):
+        _, got = _rx_das(setup, mode)
+        assert got, mode
+        for i, a in got.items():
+            rx, d = _rx_and_das(setup, i)
+            m = sf.read(outputs / "demucs_m4_aligned" / "test_seen" / f"{i}.flac", dtype="int16")[0].astype(np.float32) / 32768.0
+            assert a.shape == (FS, 6) and np.array_equal(a, want(rx, d, m)), mode
+
+
+def test_rx_das_m4a_missing_demucs_raises(setup):
+    with pytest.raises(FileNotFoundError, match="demucs_m4_aligned"):
+        _rx_das(setup, "rx_das_m4a")
