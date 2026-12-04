@@ -631,3 +631,37 @@ One change from whisper_lora_enc_das_2k: encoder + decoder LoRA (whisper_lora_2k
 - On delay-and-sum input the encoder-only adapter is better. The encoder + decoder adapter overfits in epoch 3
   (train loss 0.187 against 0.342), with the same step-372 jump as AWS's cascade seed 230.
 - Fairness was exact and the reload reproduced exactly.
+
+### `whisper_lora_array_das_2k` (overnight 1; laptop handoff, scored on AWS)
+
+The `array_2k` front end with a 5th token: the delay-and-sum log-mel. The residual is still added to
+**hydrophone 0's** log-mel. Input mode `rx_das`. Val 24.25% here (laptop 24.25%). Single seed (230).
+
+| split | SNR | array_2k | **array_das_2k** | dascopy control | h0copy control | DAS + enc_das_2k |
+|---|---|---|---|---|---|---|
+| test_seen | 0 | 57.8 | 55.6 | 58.2 | 66.3 | **49.4** |
+| test_seen | 5 | 32.3 | 33.6 | 34.1 | 39.6 | **28.8** |
+| test_seen | 10 | 18.1 | 18.1 | 19.4 | 22.0 | **15.7** |
+| test_seen | 20 | 8.2 | 8.7 | 8.7 | 9.2 | **7.5** |
+| test_unseen | 0 | 46.7 | 46.5 | 47.4 | 58.5 | **38.0** |
+| test_unseen | 5 | 25.9 | 26.3 | 27.0 | 30.0 | **19.9** |
+| test_unseen | 10 | 14.1 | 14.3 | 14.7 | 16.5 | **10.4** |
+| test_unseen | 20 | 6.7 | 7.0 | 7.1 | 7.3 | **5.8** |
+
+Controls:
+- **dascopy:** the delay-and-sum token is replaced by h0.
+- **h0copy:** h0 is copied into all 5 inputs.
+
+Paired differences (array_das_2k − other; * = 95% CI excludes 0):
+- **vs `DAS + enc_das_2k`:** significantly worse at all 8 points.
+  - 0 dB: +6.2* (seen) and +8.5* (unseen).
+  - 20 dB: +1.1* and +1.2*.
+- **vs `array_2k`:** no significant difference at any point (−2.2 to +1.3).
+  - **The extra delay-and-sum token does not help** while the residual stays anchored on h0.
+- **vs dascopy:** −2.7* / −0.6 / −1.3* / −0.1 (seen); −0.9 / −0.7 / −0.4 / −0.1 (unseen).
+  - The model uses the delay-and-sum token a little.
+- **vs h0copy:** significant at 7 of 8 points (0 dB: −10.7* seen, −12.0* unseen).
+  - It does use the other inputs.
+
+The laptop's diagnosis is consistent with this: a small residual on h0's log-mel can only nudge h0
+toward the delay-and-sum features. The dasanchor variant (residual on the delay-and-sum log-mel) tests that.
