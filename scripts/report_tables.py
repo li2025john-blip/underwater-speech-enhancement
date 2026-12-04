@@ -101,6 +101,42 @@ ABLATION = [
     ("7 fusion", "whisper_lora_fusion_v2_2k", "array_v2 + demucs_m4_aligned as 6th source"),
 ]
 
+ABLATION_NOTES = """
+## What each step buys (paired bootstrap, 1000 utterance resamples; * = 95% CI excludes 0)
+
+All differences are in WER points. Full CSVs are in `compare_*.csv`; the narrative is in `final_notes.md`.
+
+1. **Array baselines vs raw h0:** delay_and_sum is better than raw at every point (0 dB: −13.0 seen, −27.1 unseen).
+   - best_single_hydrophone is an oracle (fewest errors per example), so it is optimistically biased.
+2. **Learned enhancers:**
+   - On h0 alone, the dns64 fine-tunes give little (demucs_asr is the best h0 enhancer).
+   - `demucs_m4` fails on the held-out array: 101% at unseen 0 dB, caused by the black array's alternating polarity.
+   - Channel alignment repairs it: demucs_m4_aligned beats delay_and_sum at all unseen SNRs.
+   - **The alignment was designed after seeing test_unseen.**
+3. **Recognizer adaptation (LoRA on raw h0):**
+   - whisper_lora_2k vs raw: −9.8 / −19.0 at 0 dB (seen / unseen).
+   - Encoder-only and encoder + decoder adapters are tied.
+   - 7133 utterances help a little over 2000.
+4. **Cascades:**
+   - Retraining the adapter on the enhancer's own output pays: cascade_m4a_2k vs m4_aligned + lora_2k is significant at seen 0/10 and unseen 0/5 dB.
+   - **The key comparison:** cascade_m4a_2k vs DAS + enc_das_2k, 3 seeds:
+     - mean −4.6 / −2.1 at unseen 0 / 5 dB, significant on every seed;
+     - −2.2 / −1.6 / −1.0 at seen 0 / 5 / 10 dB.
+   - With matched adapter types (DAS + das_2k, encoder + decoder, 1 seed), unseen 0 dB is −3.2*.
+5. **Learned array front ends** (all with an encoder LoRA, all fed the array):
+   - **array_2k** (attention over 4 log-mels, residual on h0) is worse than DAS + enc_das_2k on all 3 seeds (unseen 0 dB +7.0 to +9.7*).
+   - **array_das_2k** adds a DAS token but keeps the h0 anchor: no gain.
+   - **dasanchor** (residual on the DAS log-mel) ties DAS + enc_das_2k on 3 seeds, and its hydrophone tokens are unused.
+   - **array_v2** is best on test_seen (44.4 at 0 dB; −5.0* vs DAS + enc_das_2k, −3.9* vs the cascade).
+     - It has no gain on test_unseen; its controls show the hydrophone selection does not transfer to the held-out array.
+   - **cbf** (complex beamformer): its learned weights equal the 1/4 initialization; it ties DAS + enc_das_2k.
+6. **Fusion** (dasanchor + a demucs_m4_aligned token):
+   - It uses the Demucs token (demucs2das control +2.6* at unseen 0 dB).
+   - It stays behind the plain cascade on test_unseen (+3.0* at 0 dB).
+
+Seeds: `_s2` / `_s3` repeats exist for enc_2k, array_2k, enc_das_2k, dasanchor and cascade_m4a_2k; everything else is single-seed (230).
+"""
+
 
 def ablation_markdown(rows):
     by = {}
@@ -136,7 +172,7 @@ def main():
         "# Ablation: from raw hydrophone 0 to learned array front ends and fusion\n\n"
         "Test WER (%), families combined. Single seed: WER [95% CI]; multi-seed: mean ± SD (n seeds). "
         "Stages build up as in the report; paired differences are in `final_notes.md` and `compare_*.csv`.\n\n"
-        + ablation_markdown(rows))
+        + ablation_markdown(rows) + ABLATION_NOTES)
     print(f"{len(rows)} rows, {len({r['method'] for r in rows})} methods", file=sys.stderr)
 
 

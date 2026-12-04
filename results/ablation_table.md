@@ -23,7 +23,41 @@ Test WER (%), families combined. Single seed: WER [95% CI]; multi-seed: mean ± 
 | 5 cascades | demucs_m4_aligned+whisper_lora_cascade_m4a_2k | m4_aligned -> enc+dec LoRA trained on it (matched) | 48.4 ± 0.5 (n=3) | 26.9 ± 0.6 (n=3) | 14.6 ± 0.6 (n=3) | 7.8 ± 0.2 (n=3) | 33.4 ± 0.5 (n=3) | 17.7 ± 0.2 (n=3) | 9.7 ± 0.4 (n=3) | 5.4 ± 0.1 (n=3) |
 | 6 learned array front ends | whisper_lora_array_2k | attention over 4 log-mels, residual on h0 + encoder LoRA | 56.8 ± 1.0 (n=3) | 32.0 ± 0.5 (n=3) | 17.9 ± 0.2 (n=3) | 8.3 ± 0.2 (n=3) | 46.5 ± 1.1 (n=3) | 26.2 ± 0.3 (n=3) | 14.2 ± 0.2 (n=3) | 6.9 ± 0.1 (n=3) |
 | 6 learned array front ends | whisper_lora_array_das_2k | + DAS as 5th token, residual on h0 | 55.6 [52.1, 58.7] | 33.6 [30.6, 37.0] | 18.1 [15.9, 20.4] | 8.7 [7.3, 10.1] | 46.5 [43.3, 49.7] | 26.3 [23.8, 29.1] | 14.3 [12.4, 16.3] | 7.0 [6.0, 8.2] |
-| 6 learned array front ends | whisper_lora_array_dasanchor_2k | + DAS as 5th token, residual on DAS | 51.1 ± 0.8 (n=2) | 28.0 ± 0.4 (n=2) | 15.5 ± 0.6 (n=2) | 8.2 ± 0.3 (n=2) | 37.0 ± 0.2 (n=2) | 19.7 ± 0.1 (n=2) | 11.1 ± 0.4 (n=2) | 5.8 ± 0.1 (n=2) |
+| 6 learned array front ends | whisper_lora_array_dasanchor_2k | + DAS as 5th token, residual on DAS | 50.1 ± 1.8 (n=3) | 27.9 ± 0.4 (n=3) | 15.4 ± 0.5 (n=3) | 8.1 ± 0.3 (n=3) | 37.0 ± 0.1 (n=3) | 19.6 ± 0.2 (n=3) | 11.1 ± 0.3 (n=3) | 5.8 ± 0.1 (n=3) |
 | 6 learned array front ends | whisper_lora_array_v2_2k | dasanchor + shared norm, context, gated selection | 44.4 [40.9, 47.7] | 24.7 [22.1, 27.5] | 13.1 [11.4, 14.8] | 8.3 [6.7, 10.3] | 36.7 [33.7, 39.9] | 19.6 [17.5, 21.9] | 11.2 [9.7, 12.8] | 5.4 [4.5, 6.4] |
 | 6 learned array front ends | whisper_lora_cbf_2k | learned complex beamformer over aligned hydrophones | 48.6 [44.5, 52.7] | 27.5 [24.3, 30.9] | 14.6 [12.7, 16.7] | 7.8 [6.6, 9.1] | 37.0 [34.1, 40.2] | 20.3 [18.1, 22.7] | 10.4 [9.0, 11.9] | 6.2 [5.2, 7.2] |
 | 7 fusion | whisper_lora_fusion_2k | dasanchor + demucs_m4_aligned as 6th source | 48.6 [44.6, 53.1] | 26.8 [23.8, 30.2] | 15.5 [13.3, 17.7] | 7.2 [6.1, 8.4] | 36.5 [33.5, 39.6] | 19.0 [16.8, 21.2] | 10.8 [9.4, 12.3] | 5.7 [4.8, 6.6] |
+
+## What each step buys (paired bootstrap, 1000 utterance resamples; * = 95% CI excludes 0)
+
+All differences are in WER points. Full CSVs are in `compare_*.csv`; the narrative is in `final_notes.md`.
+
+1. **Array baselines vs raw h0:** delay_and_sum is better than raw at every point (0 dB: −13.0 seen, −27.1 unseen).
+   - best_single_hydrophone is an oracle (fewest errors per example), so it is optimistically biased.
+2. **Learned enhancers:**
+   - On h0 alone, the dns64 fine-tunes give little (demucs_asr is the best h0 enhancer).
+   - `demucs_m4` fails on the held-out array: 101% at unseen 0 dB, caused by the black array's alternating polarity.
+   - Channel alignment repairs it: demucs_m4_aligned beats delay_and_sum at all unseen SNRs.
+   - **The alignment was designed after seeing test_unseen.**
+3. **Recognizer adaptation (LoRA on raw h0):**
+   - whisper_lora_2k vs raw: −9.8 / −19.0 at 0 dB (seen / unseen).
+   - Encoder-only and encoder + decoder adapters are tied.
+   - 7133 utterances help a little over 2000.
+4. **Cascades:**
+   - Retraining the adapter on the enhancer's own output pays: cascade_m4a_2k vs m4_aligned + lora_2k is significant at seen 0/10 and unseen 0/5 dB.
+   - **The key comparison:** cascade_m4a_2k vs DAS + enc_das_2k, 3 seeds:
+     - mean −4.6 / −2.1 at unseen 0 / 5 dB, significant on every seed;
+     - −2.2 / −1.6 / −1.0 at seen 0 / 5 / 10 dB.
+   - With matched adapter types (DAS + das_2k, encoder + decoder, 1 seed), unseen 0 dB is −3.2*.
+5. **Learned array front ends** (all with an encoder LoRA, all fed the array):
+   - **array_2k** (attention over 4 log-mels, residual on h0) is worse than DAS + enc_das_2k on all 3 seeds (unseen 0 dB +7.0 to +9.7*).
+   - **array_das_2k** adds a DAS token but keeps the h0 anchor: no gain.
+   - **dasanchor** (residual on the DAS log-mel) ties DAS + enc_das_2k on 3 seeds, and its hydrophone tokens are unused.
+   - **array_v2** is best on test_seen (44.4 at 0 dB; −5.0* vs DAS + enc_das_2k, −3.9* vs the cascade).
+     - It has no gain on test_unseen; its controls show the hydrophone selection does not transfer to the held-out array.
+   - **cbf** (complex beamformer): its learned weights equal the 1/4 initialization; it ties DAS + enc_das_2k.
+6. **Fusion** (dasanchor + a demucs_m4_aligned token):
+   - It uses the Demucs token (demucs2das control +2.6* at unseen 0 dB).
+   - It stays behind the plain cascade on test_unseen (+3.0* at 0 dB).
+
+Seeds: `_s2` / `_s3` repeats exist for enc_2k, array_2k, enc_das_2k, dasanchor and cascade_m4a_2k; everything else is single-seed (230).
