@@ -192,3 +192,40 @@ def test_load_adapter_refuses_array_checkpoint(tmp_path):
     torch.save({"lora_config": {}, "adapter": {}, "frontend": af.save_state(af.ArrayFrontEnd())}, p)
     with pytest.raises(ValueError, match="front end"):
         load_adapter(torch.nn.Module(), p)
+
+
+# --- whisper_lora_enc_das_2k: inputs from an outputs folder (e.g. delay_and_sum) -------------------
+
+def test_read_split_input_root(tiny_root, tmp_path):
+    out = tmp_path / "das" / "train"
+    out.mkdir(parents=True)
+    for i in (0, 2):
+        sf.write(out / f"train{i}.flac", np.full(1600 + i, 0.25), 16000, subtype="PCM_16")
+    lc = _lc(tiny_root, input_root=str(tmp_path / "das"))
+    items, exc = tw.read_split(lc, "train", True)
+    assert exc == ["train1"] and [i for i, _, _ in items] == ["train0", "train2"]
+    assert items[1][2].shape == (1602,) and items[1][2].dtype == np.int16 and np.all(items[1][2] == 8192)
+    assert items[0][1] == "HELLO WORLD"
+
+
+def test_read_split_input_root_missing_file_raises(tiny_root, tmp_path):
+    (tmp_path / "das" / "val").mkdir(parents=True)
+    with pytest.raises(FileNotFoundError):
+        tw.read_split(_lc(tiny_root, input_root=str(tmp_path / "das")), "val", False)
+
+
+def test_fairness_with_input_root_uses_evaluator_reference(tiny_root, tmp_path, monkeypatch):
+    out = tmp_path / "das" / "val"
+    out.mkdir(parents=True)
+    for i in range(3):
+        sf.write(out / f"val{i}.flac", np.full(1600, 0.1), 16000, subtype="PCM_16")
+    import src.asr
+    monkeypatch.setattr(src.asr, "transcribe", lambda audios, cfg: ["hello world"] * len(audios))
+    monkeypatch.setattr(tw, "load_base", lambda cfg, dev: torch.nn.Linear(2, 2))
+    monkeypatch.setattr(tw, "apply_lora", lambda m, lc: [])
+    monkeypatch.setattr(tw, "transcribe_all", lambda m, items, cfg, frontend=None: ["hello world"] * len(items))
+    lc = _lc(tiny_root, input_root=str(tmp_path / "das"), checkpoints=str(tmp_path / "ck"),
+             fairness_tolerance_points=0.5)
+    res = tw.fairness({}, lc, "cpu")
+    assert res["raw_reference_wer"] == 0.0 and res["reference"].startswith("src.asr.transcribe")
+    assert res["pass"]

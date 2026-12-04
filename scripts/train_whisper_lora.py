@@ -60,8 +60,17 @@ def read_split(lc, split, exclude_flagged):
     h = list(lc["hydrophones"]) if lc.get("hydrophones") else lc["hydrophone"]
     from concurrent.futures import ThreadPoolExecutor
 
-    def load(m):
-        return (m["id"], m["transcript"], sf.read(d / m["rx_path"], dtype="int16")[0][:, h].copy())
+    if lc.get("input_root"):       # whisper_lora_enc_das_2k: one-channel inputs {input_root}/{split}/{id}.flac
+        src = ROOT / lc["input_root"] / split  # (e.g. baselines.py delay_and_sum outputs); metadata from data_root
+
+        def load(m):
+            p = src / f"{m['id']}.flac"
+            if not p.exists():
+                raise FileNotFoundError(f"input_root has no {p}")
+            return (m["id"], m["transcript"], sf.read(p, dtype="int16")[0].copy())
+    else:
+        def load(m):
+            return (m["id"], m["transcript"], sf.read(d / m["rx_path"], dtype="int16")[0][:, h].copy())
     with ThreadPoolExecutor(8) as ex:
         items = list(ex.map(load, keep))
     return items, excluded
@@ -194,10 +203,17 @@ def _save(obj, path):
 
 def fairness(cfg, lc, device):
     """Adapter disabled (and a fresh, zero-B adapter enabled) vs the raw val reference."""
-    ref = {r["condition"]: r for r in csv.DictReader(open(ROOT / "results" / "val_reference.csv"))}
-    raw_ref = float(next(v for k, v in ref.items() if k.startswith("raw"))["wer"])
     items4, _ = read_split(lc, "val", exclude_flagged=False)
     items = [(i, t, rx[:, 0].copy()) if rx.ndim == 2 else (i, t, rx) for i, t, rx in items4]  # h0 mono
+    if lc.get("input_root"):   # e.g. delay_and_sum val: reference = the evaluator's own transcribe on it
+        from src.asr import transcribe
+        raw_ref = corpus_wer([t for _, t, _ in items], transcribe([rx.astype(np.float32) / 32768.0
+                                                                  for _, _, rx in items], cfg))
+        reference = f"src.asr.transcribe on {lc['input_root']}/val"
+    else:
+        ref = {r["condition"]: r for r in csv.DictReader(open(ROOT / "results" / "val_reference.csv"))}
+        raw_ref = float(next(v for k, v in ref.items() if k.startswith("raw"))["wer"])
+        reference = "results/val_reference.csv raw (hydrophone 0)"
     model = load_base(cfg, device)
     t0 = time.time()
     plain = transcribe_all(model, items, cfg)
@@ -227,7 +243,7 @@ def fairness(cfg, lc, device):
         array = {"frontend_init_adapter_disabled_wer": corpus_wer(refs, arr),
                  "frontend_init_hyps_identical_to_plain": arr == plain, "mel_max_abs_diff": diff,
                  "frontend_params": sum(p.numel() for p in fe.parameters())}
-    res = {"n_utts": len(items), "raw_reference_wer": raw_ref,
+    res = {"n_utts": len(items), "reference": reference, "raw_reference_wer": raw_ref,
            "plain_model_wer": corpus_wer(refs, plain), "adapter_disabled_wer": corpus_wer(refs, off),
            "fresh_adapter_enabled_wer": corpus_wer(refs, fresh),
            "disabled_hyps_identical_to_plain": off == plain, "fresh_hyps_identical_to_plain": fresh == plain,

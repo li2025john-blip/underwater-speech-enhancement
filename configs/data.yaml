@@ -293,6 +293,16 @@ whisper_lora_array_2k:      # (laptop GPU, user 2026-12-03): whisper_lora_enc_2k
   array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4}   # zero-init residual on h0
   checkpoints: checkpoints/whisper_lora_array_2k
 
+whisper_lora_enc_das_2k:    # (laptop GPU, user 2026-12-03): whisper_lora_enc_2k trained and validated on delay_and_sum
+  # outputs (scripts/baselines.py --method delay_and_sum, unchanged) instead of raw hydrophone 0; merged over whisper_lora.
+  # Removes the adapter-input mismatch of "delay_and_sum -> whisper_lora_enc_2k".
+  data_root: data/processed   # metadata / transcripts / align_fail flags
+  input_root: data/scratch/das/delay_and_sum   # {split}/{id}.flac, one channel (written by baselines.py --outputs data/scratch/das)
+  expected_excluded: 1
+  eval_every: 124
+  parts: [encoder]
+  checkpoints: checkpoints/whisper_lora_enc_das_2k
+
 whisper_lora_array_2k_pilot:  # ~10 min pilot: --train-limit 500 --max-steps 93 (3 epochs of 31 steps)
   data_root: data/processed
   expected_excluded: 1
