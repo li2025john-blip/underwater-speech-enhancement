@@ -30,7 +30,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-MANIFEST = {"train": "train", "val": "val", "test_seen": "test", "test_unseen": "test"}
+MANIFEST = {"train": "train", "val": "val", "test_seen": "test", "test_unseen": "test",
+            "test_unseen_pink": "test"}     # post-freeze (user 2026-12-04): pink_1, channels.extra_test_splits
 SPLITS = list(MANIFEST)
 FIELDS = ["id", "utt_id", "split", "transcript", "speaker", "duration_s", "rx_path", "clean_path",
           "gap_path", "family", "channel", "noise_file", "hydrophones", "start", "start_s",
@@ -44,6 +45,17 @@ FIELDS = ["id", "utt_id", "split", "transcript", "speaker", "duration_s", "rx_pa
 # The run is `channel`. Whether an example sampled the P0+ extended run pool is fixed by config +
 # manifests (train_extra.csv batch >= channels.extra_train_runs_from_batch), not a column, so P0+
 # rows append under the header P0 wrote.
+
+
+def split_flags(cfg, split):
+    """Per-split metadata flags (channels.extra_test_splits), e.g. test_unseen_pink: the saved gap holds
+    chirp echoes (pink_1 delay spread 200 ms > alignment.gap_guard_s)."""
+    extra = (cfg["channels"].get("extra_test_splits") or {}).get(split) or {}
+    return {k: bool(extra[k]) for k in ("gap_chirp_echo_contaminated",) if k in extra}
+
+
+def fields_for(cfg, split):
+    return FIELDS + list(split_flags(cfg, split))
 
 
 def example_id(utt_id, snr):
@@ -140,6 +152,7 @@ def _make_utterance(job):
             "chirp_path": f"{eid}_chirp.flac", "chirp_peak": round(chirp_peak, 6),
             # PCM_16 would clip it (soundfile clips silently); flagged, never rescaled separately
             "chirp_clipped": bool(chirp_peak >= 1.0),
+            **split_flags(cfg, split),
         }
         out.append((meta, clean, gain * al["rx"], gain * al["gap"], chirp_rx))
     return out
@@ -226,9 +239,10 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
     if meta_path.exists() and meta_path.stat().st_size:
         with open(meta_path, newline="") as f:
             header = next(csv.reader(f), None)
-        if header is not None and header != FIELDS:
-            raise ValueError(f"{meta_path} header differs from FIELDS (added {sorted(set(FIELDS) - set(header))}, "
-                             f"missing {sorted(set(header) - set(FIELDS))}); not appending")
+        fields = fields_for(cfg, split)
+        if header is not None and header != fields:
+            raise ValueError(f"{meta_path} header differs from FIELDS (added {sorted(set(fields) - set(header))}, "
+                             f"missing {sorted(set(header) - set(fields))}); not appending")
     if meta_path.exists():
         with open(meta_path, newline="") as f:
             for m in csv.DictReader(f):
@@ -252,7 +266,7 @@ def run_split(split, cfg, root, out_root, limit=None, workers=1):
 
     new_file = not meta_path.exists() or meta_path.stat().st_size == 0
     with open(meta_path, "a", newline="") as fmeta:
-        w = csv.DictWriter(fmeta, fieldnames=FIELDS)
+        w = csv.DictWriter(fmeta, fieldnames=fields_for(cfg, split))
         if new_file:
             w.writeheader()
         if workers > 1:

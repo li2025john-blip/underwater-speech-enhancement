@@ -183,10 +183,22 @@ def split_window(split, n_total, train_val_fraction):
     """[lo, hi) in fs_delay samples of the run that a split's replays must lie in."""
     cut = int(np.floor(train_val_fraction * n_total))
     windows = {"train": (0, cut), "val": (0, cut), "test_seen": (cut, n_total),
-               "test_unseen": (0, n_total)}
+               "test_unseen": (0, n_total),
+               "test_unseen_pink": (0, n_total)}     # post-freeze: held-out pink_1, whole run
     if split not in windows:
         raise ValueError(f"unknown split {split!r}; expected one of {sorted(windows)}")
     return windows[split]
+
+
+def split_families_runs(cfg, split, runs):
+    """(families, runs) a split samples from. channels.extra_test_splits (post-freeze, e.g.
+    test_unseen_pink) name their own runs; other splits use the held-out / training families."""
+    c = cfg["channels"]
+    extra = (c.get("extra_test_splits") or {}).get(split)
+    if extra:
+        return list(extra["runs"]), {f: list(r) for f, r in extra["runs"].items()}
+    families = c["held_out_families"] if split == "test_unseen" else c["train_families"]
+    return families, (c["runs"] if runs is None else runs)
 
 
 def choose_start(rng, window, n_needed):
@@ -304,8 +316,8 @@ def simulate_channel(tx, speech_start, n_speech, cfg, split, utt_id, root, runs=
     seed = example_seed(cfg["seed"], split, utt_id)
     rng = np.random.default_rng(seed)
 
-    families = c["held_out_families"] if split == "test_unseen" else c["train_families"]
-    family, run = choose_family_run(rng, families, c["runs"] if runs is None else runs)
+    families, pool = split_families_runs(cfg, split, runs)
+    family, run = choose_family_run(rng, families, pool)
     ch = load_channel_table(root / c["noise_table"])[run]
     x_pb, f_shift = shift_up_for_channel(tx, cfg, ch)
     fs_pb = cfg["ssb"]["fs_passband_hz"]

@@ -83,6 +83,14 @@ channels:
     yellow: [yellow_5]
     blue:   [blue_3]
   extra_train_runs_from_batch: 1
+  # Post-freeze (user 2026-12-04, exploratory): a second held-out test split on pink_1 (whole run, the test
+  # manifest, test SNR grid, hydrophones 0-3). `runs.pink` above stays [] so test_unseen keeps its meaning.
+  # pink_1's delay spread is 200 ms > alignment.gap_guard_s (60 ms, unchanged): the saved gap holds chirp
+  # echoes, flagged per example in metadata. Noise files from results/channels.csv (pink_noise_1/2).
+  extra_test_splits:
+    test_unseen_pink:
+      runs: {pink: [pink_1]}
+      gap_chirp_echo_contaminated: true
   hydrophones: [0, 1, 2, 3] # first M consecutive elements (0-based) of every array
   drift_margin_s: 0.05      # room beyond delay taps for phi_hat delay drift (checked after replay)
   replay_block: 1024        # src/replay_chunked.py time block (samples at fs_delay): 0.64 GB peak vs

@@ -14,6 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from make_dataset import example_id, example_jobs, make_pool, pcm16_gain, run_split  # noqa: E402
+import make_dataset as md  # noqa: E402
 
 CFG = yaml.safe_load(open(ROOT / "configs" / "data.yaml"))
 needs_data = pytest.mark.skipif(not (ROOT / "data" / "channels" / "black.mat").exists(),
@@ -262,3 +263,35 @@ def test_resume_after_partial_last_row(tmp_path):
     assert all(None not in m and None not in m.values() for m in after)   # no short/long rows
     strip = lambda m: {k: v for k, v in m.items() if k != "elapsed_s"}
     assert strip(after[-1]) == strip(meta[-1])
+
+
+# --- post-freeze (user 2026-12-04): test_unseen_pink, a second held-out test split on pink_1 ----------
+
+def _pink_cfg():
+    return {"channels": {"held_out_families": ["black", "pink"], "train_families": ["purple"],
+                         "runs": {"purple": ["purple_3"], "black": ["black"], "pink": []},
+                         "extra_test_splits": {"test_unseen_pink": {"runs": {"pink": ["pink_1"]},
+                                                                    "gap_chirp_echo_contaminated": True}}}}
+
+
+def test_pink_split_uses_test_manifest_and_whole_run():
+    from src.channel import split_window
+    assert md.MANIFEST["test_unseen_pink"] == "test" and "test_unseen_pink" in md.SPLITS
+    assert split_window("test_unseen_pink", 1000, 0.7) == (0, 1000)
+
+
+def test_pink_split_families_and_runs_and_existing_splits_unchanged():
+    from src.channel import split_families_runs
+    cfg = _pink_cfg()
+    assert split_families_runs(cfg, "test_unseen_pink", None) == (["pink"], {"pink": ["pink_1"]})
+    c = cfg["channels"]
+    assert split_families_runs(cfg, "test_unseen", None) == (c["held_out_families"], c["runs"])
+    assert split_families_runs(cfg, "train", {"x": ["y"]}) == (c["train_families"], {"x": ["y"]})
+
+
+def test_pink_split_fields_add_gap_flag_only_there():
+    cfg = _pink_cfg()
+    assert md.fields_for(cfg, "test_unseen_pink") == md.FIELDS + ["gap_chirp_echo_contaminated"]
+    assert md.fields_for(cfg, "test_unseen") == md.FIELDS
+    assert md.split_flags(cfg, "test_unseen_pink") == {"gap_chirp_echo_contaminated": True}
+    assert md.split_flags(cfg, "test_seen") == {}
