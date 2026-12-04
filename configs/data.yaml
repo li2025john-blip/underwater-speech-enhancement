@@ -315,6 +315,23 @@ whisper_lora_cascade_m4a_2k:  # (AWS, user 2026-12-04): whisper_lora_2k trained 
   eval_every: 124
   checkpoints: checkpoints/whisper_lora_cascade_m4a_2k
 
+whisper_lora_das_2k:  # (laptop GPU, user 2026-12-04, overnight item 3): whisper_lora_enc_das_2k with encoder + decoder LoRA
+  # (whisper_lora_2k's recipe), so the delay-and-sum cascade uses the same adapter type as whisper_lora_cascade_m4a_2k
+  data_root: data/processed
+  input_root: data/scratch/das/delay_and_sum
+  expected_excluded: 1
+  eval_every: 124
+  checkpoints: checkpoints/whisper_lora_das_2k
+
+whisper_lora_enc_das_v2:  # (laptop GPU, user 2026-12-04, overnight item 6): whisper_lora_enc_das_2k's recipe on processed_v2
+  # train (7138 minus 5 flagged) delay_and_sum outputs (baselines.py --data data/processed_v2 --outputs data/scratch/das_v2)
+  data_root: data/processed_v2
+  input_root: data/scratch/das_v2/delay_and_sum
+  expected_excluded: 5
+  eval_every: 445           # = 1 epoch (7133 // 16), as eval_every 124 is for the 1999-example runs
+  parts: [encoder]
+  checkpoints: checkpoints/whisper_lora_enc_das_v2
+
 whisper_lora_array_das_2k:  # (laptop GPU, user 2026-12-03): whisper_lora_array_2k + a 5th token = the delay_and_sum
   # output's log-mel (own index embedding), still a zero-init residual onto h0's log-mel; merged over whisper_lora
   data_root: data/processed

@@ -69,17 +69,21 @@ def read_split(lc, split, exclude_flagged):
                 raise FileNotFoundError(f"input_root has no {p}")
             return (m["id"], m["transcript"], sf.read(p, dtype="int16")[0].copy())
     elif lc.get("append_input_root"):   # whisper_lora_array_das_2k: hydrophones + {append_input_root}/{split}/{id}.flac
-        extra = ROOT / lc["append_input_root"] / split       # as the last channel -> (T, M + 1)
+        roots = lc["append_input_root"]                      # as the last channel(s) -> (T, M + n_roots); a list of
+        extras = [ROOT / r / split for r in ([roots] if isinstance(roots, str) else roots)]   # roots in order (fusion)
 
         def load(m):
             rx = sf.read(d / m["rx_path"], dtype="int16")[0][:, h]
-            p = extra / f"{m['id']}.flac"
-            if not p.exists():
-                raise FileNotFoundError(f"append_input_root has no {p}")
-            y = sf.read(p, dtype="int16")[0]
-            if len(y) != len(rx):
-                raise ValueError(f"{p}: length {len(y)} != rx length {len(rx)}")
-            return (m["id"], m["transcript"], np.column_stack([rx, y]))
+            cols = [rx]
+            for extra in extras:
+                p = extra / f"{m['id']}.flac"
+                if not p.exists():
+                    raise FileNotFoundError(f"append_input_root has no {p}")
+                y = sf.read(p, dtype="int16")[0]
+                if len(y) != len(rx):
+                    raise ValueError(f"{p}: length {len(y)} != rx length {len(rx)}")
+                cols.append(y)
+            return (m["id"], m["transcript"], np.column_stack(cols))
     else:
         def load(m):
             return (m["id"], m["transcript"], sf.read(d / m["rx_path"], dtype="int16")[0][:, h].copy())
@@ -180,7 +184,8 @@ def set_lrs(opt, lr):
 
 def make_frontend(lc, device):
     fc = {k: v for k, v in lc["array_frontend"].items() if k != "lr"}
-    n_ch = len(lc["hydrophones"]) + (1 if lc.get("append_input_root") else 0)   # + delay-and-sum token
+    roots = lc.get("append_input_root")
+    n_ch = len(lc["hydrophones"]) + (0 if not roots else 1 if isinstance(roots, str) else len(roots))  # + appended
     return ArrayFrontEnd(n_ch=n_ch, **fc).to(device)
 
 
@@ -449,6 +454,21 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
     return out
 
 
+def reload_check(cfg, lc, device):
+    """Adapter-only best_wer.pt: reload into a fresh model, transcribe val (all 200), compare with the logged WER."""
+    from src.lora import load_adapter
+    out = ROOT / lc["checkpoints"]
+    model = load_base(cfg, device)
+    ck = load_adapter(model, out / "best_wer.pt", device)          # refuses front-end checkpoints
+    val, _ = read_split(lc, "val", exclude_flagged=False)
+    wer = corpus_wer([t for _, t, _ in val], transcribe_all(model, val, cfg))
+    res = {"checkpoint_step": ck["step"], "logged_val_wer": ck.get("val_wer"), "n_utts": len(val), "reload_val_wer": wer,
+           "reload_reproduces_logged": ck.get("val_wer") is not None and abs(wer - ck["val_wer"]) < 1e-6}
+    json.dump(res, open(out / "reload.json", "w"), indent=2)
+    print(json.dumps(res), flush=True)
+    return res
+
+
 # --- val controls (evaluation only, whisper_lora_array_2k) --------------------------------------
 
 def control_modes(m, anchor=0):
@@ -457,9 +477,9 @@ def control_modes(m, anchor=0):
     the anchor copied into hydrophones 1..3 together and one at a time, and h0 copied into the anchor."""
     if anchor == 0:
         return ["normal", "copy_h0_all"] + [f"copy_h0_to_{k}" for k in range(1, m)]
-    others = [k for k in range(1, m) if k != anchor]
-    return (["normal", f"copy_{anchor}_to_{''.join(map(str, others))}"]
-            + [f"copy_{anchor}_to_{k}" for k in others] + [f"copy_0_to_{anchor}"])
+    hyd = list(range(1, anchor))                 # hydrophones 1.. before the anchor; extra sources after it
+    return (["normal", f"copy_{anchor}_to_{''.join(map(str, hyd))}"] + [f"copy_{anchor}_to_{k}" for k in hyd]
+            + [f"copy_{anchor}_to_{k}" for k in range(anchor + 1, m)] + [f"copy_0_to_{anchor}"])
 
 
 def control_inputs(rx, mode):
@@ -572,6 +592,7 @@ def main():
     ap.add_argument("--config", default=ROOT / "configs/data.yaml")
     ap.add_argument("--fairness", action="store_true")
     ap.add_argument("--controls", action="store_true", help="array front end: val controls + attention (best_wer.pt)")
+    ap.add_argument("--reload-check", action="store_true", help="adapter-only best_wer.pt: reload, val WER vs logged")
     ap.add_argument("--probe", default=None, help="comma-separated batch sizes")
     ap.add_argument("--max-steps", type=int, default=None)
     ap.add_argument("--train-limit", type=int, default=None)
@@ -589,6 +610,8 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if a.controls:
         return controls(cfg, lc, device)
+    if a.reload_check:
+        sys.exit(0 if reload_check(cfg, lc, device)["reload_reproduces_logged"] else 1)
     if a.fairness:
         sys.exit(0 if fairness(cfg, lc, device)["pass"] else 1)
     if a.probe:

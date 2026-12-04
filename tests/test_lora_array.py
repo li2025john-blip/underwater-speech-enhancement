@@ -313,3 +313,45 @@ def test_fairness_anchor_uses_anchor_input_and_evaluator_reference(tiny_root, tm
     assert all(np.all(a == -0.5) for a in seen["ref"])                     # reference on delay-and-sum
     assert all(np.all(rx == -16384) for _, _, rx in seen["mono"])          # plain model on delay-and-sum
     assert res["mel_max_abs_diff"] == 0.0 and "anchor 4" in res["reference"] and res["pass"]
+
+
+# --- overnight queue: reload check for adapter-only checkpoints, several appended sources (fusion) ---
+
+def test_reload_check_reports_reproduction(tiny_root, tmp_path, monkeypatch):
+    import src.lora
+    ckd = tmp_path / "ck"
+    ckd.mkdir()
+    (ckd / "best_wer.pt").write_bytes(b"x")
+    monkeypatch.setattr(tw, "load_base", lambda cfg, dev: torch.nn.Linear(2, 2))
+    monkeypatch.setattr(src.lora, "load_adapter", lambda m, p, device=None, allow_frontend=False:
+                        {"step": 248, "val_wer": 0.0})
+    seen = {}
+
+    def fake_all(m, items, cfg, frontend=None):
+        seen["shapes"] = [rx.shape for _, _, rx in items]
+        return ["hello world"] * len(items)
+
+    monkeypatch.setattr(tw, "transcribe_all", fake_all)
+    res = tw.reload_check({}, _lc(tiny_root, checkpoints=str(ckd)), "cpu")
+    assert res["reload_reproduces_logged"] and res["checkpoint_step"] == 248 and res["n_utts"] == 3
+    assert all(len(s) == 1 for s in seen["shapes"])                          # mono h0
+    assert (ckd / "reload.json").exists()
+
+
+def test_read_split_appends_several_roots_in_order(tiny_root, tmp_path):
+    a = _das(tmp_path / "a", "train", [("train0", 8000), ("train2", 9600)])
+    b_dir = tmp_path / "b" / "m4a" / "train"
+    b_dir.mkdir(parents=True)
+    for uid, n in [("train0", 8000), ("train2", 9600)]:
+        sf.write(b_dir / f"{uid}.flac", np.full(n, 0.25), 16000, subtype="PCM_16")
+    lc = _lc(tiny_root, hydrophones=[0, 1, 2, 3], append_input_root=[a, str(tmp_path / "b" / "m4a")])
+    items, _ = tw.read_split(lc, "train", True)
+    assert items[1][2].shape == (9600, 6)
+    assert np.all(items[1][2][:, 4] == -16384) and np.all(items[1][2][:, 5] == 8192)
+    fe = tw.make_frontend({**lc, "array_frontend": {**FE_CFG, "anchor": 4}}, "cpu")
+    assert fe.n_ch == 6 and fe.anchor == 4
+
+
+def test_control_modes_fusion_extra_source():
+    assert tw.control_modes(6, anchor=4) == ["normal", "copy_4_to_123", "copy_4_to_1", "copy_4_to_2",
+                                             "copy_4_to_3", "copy_4_to_5", "copy_0_to_4"]
