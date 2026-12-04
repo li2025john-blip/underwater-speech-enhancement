@@ -130,7 +130,12 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     appended = (["delay_and_sum"] if multi and mode.startswith("rx_das") else []) + \
                (["demucs_m4_aligned"] if multi and mode.startswith("rx_das_m4a") else [])
     by_id = {m["id"]: m for m in meta}
-    if multi:
+    if multi and mode.startswith("rx_aligned"):   # per-utterance aligned 4 channels (scripts/align_rx.py)
+        ar = Path(cfg["evaluation"]["aligned_root"])
+        out = (ar if ar.is_absolute() else ROOT / ar) / split
+        path_of = {i: out / f"{i}.flac" for i in by_id}
+        extra_of = {}
+    elif multi:
         out = Path(data_root) / split
         path_of = {i: out / m["rx_path"] for i, m in by_id.items()}
         extra_of = {src: {i: Path(outputs_root) / src / split / f"{i}.flac" for i in by_id} for src in appended}
@@ -370,10 +375,12 @@ def recognizer_checkpoint(recognizers, name):
     """Checkpoint path of a recognizer name: None for plain 'whisper'; '<key>_feoff' -> <key>'s checkpoint."""
     if name == "whisper":
         return None
-    if name not in recognizers and name.endswith("_feoff"):
-        return recognizers[name[:-len("_feoff")]]
+    for suffix in VARIANT_SUFFIXES:
+        if name not in recognizers and name.endswith(suffix):
+            return recognizers[name[:-len(suffix)]]
     return recognizers[name]
-RX_MODES = ("rx", "rx_h0copy", "rx_das", "rx_das_dascopy", "rx_das_h0copy", "rx_das_das123",
+VARIANT_SUFFIXES = ("_feoff", "_winit")   # front end dropped / CBF weights reset to 1/C (same checkpoint)
+RX_MODES = ("rx_aligned", "rx_aligned_h0copy", "rx", "rx_h0copy", "rx_das", "rx_das_dascopy", "rx_das_h0copy", "rx_das_das123",
             "rx_das_m4a", "rx_das_m4a_demucs2das", "rx_das_m4a_das123")
 
 
@@ -398,7 +405,10 @@ def recognizer_asr(cfg, name):
             if "frontend" in info and not feoff:          # array recognizer (whisper_lora_array_2k): (M, T) input, own log-mel
                 from src.array_frontend import load_frontend
                 fe = load_frontend(info["frontend"], dev)
-            print(f"recognizer {name}: {ck} (step {info.get('step')}, front end {'yes' if fe else 'no'})", flush=True)
+            winit = name.endswith("_winit") and name not in cfg["evaluation"]["recognizers"]
+            if winit:                  # whisper_lora_cbf_2k control: beamformer weights back to 1/C, same adapter
+                fe.reset_weights()
+            print(f"recognizer {name}: {ck} (winit {winit}; step {info.get('step')}, front end {'yes' if fe else 'no'})", flush=True)
             _RECOGNIZERS[name] = (model, fe)
         from src.asr import transcribe
         model, fe = _RECOGNIZERS[name]

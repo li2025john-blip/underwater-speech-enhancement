@@ -438,3 +438,50 @@ def test_rx_das_m4a_six_channels_in_order_and_controls(setup):
 def test_rx_das_m4a_missing_demucs_raises(setup):
     with pytest.raises(FileNotFoundError, match="demucs_m4_aligned"):
         _rx_das(setup, "rx_das_m4a")
+
+
+# --- aligned 4-channel input (whisper_lora_cbf_2k) ------------------------------------------------
+
+def test_rx_aligned_reads_aligned_folder_and_h0copy(setup, monkeypatch):
+    tmp, data, outputs, rows = setup
+    al = tmp / "aligned4"
+    (al / "test_seen").mkdir(parents=True)
+    for n, r in enumerate(rows):
+        x = np.stack([0.01 * (k + 1) * np.sin(np.arange(FS) / (5 + k + n)) for k in range(4)], axis=1)
+        sf.write(al / "test_seen" / f"{r['id']}.flac", x, FS, subtype="PCM_16")
+    cfg = {**CFG, "evaluation": {**CFG["evaluation"], "aligned_root": str(al)}}
+    for mode in ("rx_aligned", "rx_aligned_h0copy"):
+        ev.register_run(outputs, mode, audio_from=mode, recognizer="whisper_lora_cbf_2k")
+        got = {}
+
+        class Grab(FakeASR):
+            def __call__(self, items):
+                got.update(items)
+                return super().__call__(items)
+        ev.score_examples(mode, "test_seen", cfg, data, outputs, Grab(rows))
+        for i, a in got.items():
+            x = sf.read(al / "test_seen" / f"{i}.flac", dtype="int16")[0].astype(np.float32) / 32768.0
+            want = x if mode == "rx_aligned" else np.repeat(x[:, :1], 4, axis=1)
+            assert a.shape == (FS, 4) and np.array_equal(a, want), mode
+        assert len(got) == len(rows)
+
+
+def test_winit_recognizer_resets_frontend_weights(monkeypatch):
+    import whisper
+    import src.lora as lora
+    import src.asr as asr_mod
+    import src.array_frontend as af
+    calls = []
+
+    class FE:
+        def reset_weights(self):
+            calls.append("reset")
+    monkeypatch.setattr(whisper, "load_model", lambda *a, **k: object())
+    monkeypatch.setattr(lora, "load_adapter", lambda m, ck, device, allow_frontend=False: {"frontend": {"x": 1}, "step": 1})
+    monkeypatch.setattr(af, "load_frontend", lambda *a: FE())
+    monkeypatch.setattr(af, "array_transcribe_mel", lambda fe: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(asr_mod, "transcribe", lambda audios, cfg, model=None: ["ok" for _ in audios])
+    cfg = {**CFG, "evaluation": {**CFG["evaluation"], "recognizers": {"cbf": "/abs/ck.pt"}}}
+    ev._RECOGNIZERS.pop("cbf_winit", None)
+    assert ev.recognizer_asr(cfg, "cbf_winit")([("a", np.zeros((7, 4)))]) == ["ok"] and calls == ["reset"]
+    assert ev.recognizer_checkpoint(cfg["evaluation"]["recognizers"], "cbf_winit") == "/abs/ck.pt"
