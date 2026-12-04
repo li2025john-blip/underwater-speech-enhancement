@@ -423,3 +423,28 @@ input distribution.
   it is significant at 6 of 8 points.
 - **Unlike `demucs_asr`'s output, delay-and-sum output combines well with LoRA trained on raw single
   hydrophones:** the beamformed signal stays close to the raw distribution, only cleaner.
+
+### Best systems head to head (evaluation only; alignment caveat above applies to `demucs_m4_aligned`)
+
+| split | SNR | whisper_lora_2k (raw) | demucs_m4_aligned | DAS + lora_2k | demucs_m4_aligned + lora_2k |
+|---|---|---|---|---|---|
+| test_seen | 0 | 64.2 | 53.7 | **50.3** | 53.0 |
+| test_seen | 5 | 37.6 | 31.2 | **27.1** | 29.4 |
+| test_seen | 10 | 21.0 | 16.4 | **15.0** | 16.3 |
+| test_seen | 20 | 8.7 | 7.3 | **7.3** | 7.6 |
+| test_unseen | 0 | 53.2 | 40.7 | **36.7** | 38.9 |
+| test_unseen | 5 | 28.2 | 21.5 | **18.4** | 20.4 |
+| test_unseen | 10 | 15.9 | **10.7** | 11.1 | 11.0 |
+| test_unseen | 20 | 6.7 | 5.8 | 6.2 | **5.5** |
+
+- **`delay_and_sum + whisper_lora_2k` − `demucs_m4_aligned`:**
+  - Significant at 0 and 5 dB on both sets: seen −3.4/−4.1, unseen −4.0/−3.1.
+  - Tied at 10–20 dB.
+- **`demucs_m4_aligned + whisper_lora_2k`:**
+  - vs `whisper_lora_2k` on raw: significant at 7 of 8 points (0 dB: −11.2 seen, −14.3 unseen).
+  - vs `demucs_m4_aligned` alone: about equal; only seen 5 dB is significant (−1.8).
+  - vs `delay_and_sum + whisper_lora_2k`: worse at 5 dB on both sets (+2.3, +2.0, significant).
+    Seen 0 dB (+2.7) and unseen 0 dB (+2.3) are borderline, upper interval bound −0.0. Tied
+    elsewhere.
+- So with the adapter trained on raw h0, the training-free beamformer is a better front end than the
+  trained 4-channel enhancer at low SNR.
