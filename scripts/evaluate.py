@@ -261,14 +261,17 @@ def compare_methods(method_a, per_a, method_b, per_b, split, cfg):
 
 def update_results(path, rows):
     """Replace the rows of every (method, split) in rows; keep all other rows."""
+    import fcntl
     path = Path(path)
-    replaced = {(r["method"], r["split"]) for r in rows}
-    old = [r for r in read_csv(path) if (r["method"], r["split"]) not in replaced] if path.exists() else []
-    allrows = old + [{k: r[k] for k in RESULT_FIELDS} for r in rows]
-    snr = lambda v: (1, 0) if str(v) == "all" else (0, float(v))
-    allrows.sort(key=lambda r: (r["method"], r["split"], r["family"] == "all", r["family"], snr(r["snr_db"])))
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_csv(path, allrows, RESULT_FIELDS)
+    with open(path.with_name(path.name + ".lock"), "w") as lock:   # several scoring jobs may run at once
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        replaced = {(r["method"], r["split"]) for r in rows}
+        old = [r for r in read_csv(path) if (r["method"], r["split"]) not in replaced] if path.exists() else []
+        allrows = old + [{k: r[k] for k in RESULT_FIELDS} for r in rows]
+        snr = lambda v: (1, 0) if str(v) == "all" else (0, float(v))
+        allrows.sort(key=lambda r: (r["method"], r["split"], r["family"] == "all", r["family"], snr(r["snr_db"])))
+        write_csv(path, allrows, RESULT_FIELDS)
 
 
 # --- figure ----------------------------------------------------------------------------------

@@ -389,3 +389,21 @@ def test_feoff_recognizer_drops_front_end(monkeypatch):
     ev._RECOGNIZERS.pop("lora_x_feoff", None)
     out = ev.recognizer_asr(cfg, "lora_x_feoff")([("a", np.zeros(7))])
     assert out == ["shape(7,)"] and calls["load"] == ("/abs/ck.pt", True) and "fe" not in calls
+
+
+def _update_many(args):
+    path, tag = args
+    import evaluate as e
+    for k in range(150):
+        e.update_results(path, [{f: (f"{tag}{k}" if f == "method" else "test_seen" if f == "split" else
+                                     "all" if f == "family" else "0") for f in ev.RESULT_FIELDS}])
+
+
+def test_update_results_is_safe_across_processes(tmp_path):
+    """Two scoring jobs running at once must not drop each other's rows (read-modify-write under a lock)."""
+    import multiprocessing as mp
+    path = tmp_path / "results.csv"
+    with mp.get_context("spawn").Pool(4) as pool:
+        pool.map(_update_many, [(path, t) for t in "abcd"])
+    got = {r["method"] for r in csv.DictReader(open(path))}
+    assert got == {f"{t}{k}" for t in "abcd" for k in range(150)}

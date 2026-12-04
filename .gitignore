@@ -228,3 +228,4 @@ checkpoints/
 data
 .superpowers/
 logs/
+results/*.lock
