@@ -164,3 +164,31 @@ def test_attention_stats_speech_frames_only():
     torch.testing.assert_close(torch.tensor(stats.matrix()[0], dtype=torch.float64), want.double(), rtol=1e-6, atol=1e-8)
     keys = stats.key_marginals()                            # mean over queries -> (layers, heads, M)
     assert np.allclose(np.asarray(keys).sum(-1), 1.0)
+
+
+def test_batch_tensors_returns_content_frames(tiny_root):
+    items, _ = tw.read_split(_lc(tiny_root, hydrophones=[0, 1, 2, 3]), "train", False)
+    tok = whisper.tokenizer.get_tokenizer(False)
+    out = tw.batch_tensors(items[:2], tok, 16000, np.random.default_rng(0), 1.0, "cpu", with_frames=True)
+    assert len(out) == 4 and out[3].tolist() == [len(rx) // 160 for _, _, rx in items[:2]]
+
+
+def test_loss_fn_masks_padding_residual():
+    torch.manual_seed(0)
+    model, fe = _StubModel(), af.ArrayFrontEnd().eval()
+    with torch.no_grad():
+        fe.out_proj.bias.fill_(1.0)
+    mel = torch.randn(1, 4, 80, 30)
+    inp, tgt = torch.zeros(1, 3, dtype=torch.long), torch.randint(0, 7, (1, 3))
+    seen = []
+    model.forward = (lambda f: lambda m, i: seen.append(m) or f(m, i))(model.forward)
+    tw.loss_fn(model, mel, inp, tgt, torch.bfloat16, frontend=fe, n_frames=torch.tensor([10]))
+    assert torch.equal(seen[0][0, :, 10:], mel[0, 0, :, 10:]) and not torch.equal(seen[0][0, :, :10], mel[0, 0, :, :10])
+
+
+def test_load_adapter_refuses_array_checkpoint(tmp_path):
+    from src.lora import load_adapter
+    p = tmp_path / "ck.pt"
+    torch.save({"lora_config": {}, "adapter": {}, "frontend": af.save_state(af.ArrayFrontEnd())}, p)
+    with pytest.raises(ValueError, match="front end"):
+        load_adapter(torch.nn.Module(), p)

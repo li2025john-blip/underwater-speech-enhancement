@@ -80,9 +80,15 @@ def adapter_state(model):
     return {k: v.detach().cpu() for k, v in model.state_dict().items() if ".lora_A" in k or ".lora_B" in k}
 
 
-def load_adapter(model, path, device=None):
-    """Apply LoRA with the checkpoint's own config and load its adapter weights (strict on LoRA keys)."""
+def load_adapter(model, path, device=None, allow_frontend=False):
+    """Apply LoRA with the checkpoint's own config and load its adapter weights (strict on LoRA keys).
+
+    A checkpoint with an array front end (whisper_lora_array_2k) is refused unless allow_frontend:
+    loading only its adapter would silently score the model without its front end (mono input)."""
     ck = torch.load(path, map_location="cpu", weights_only=False)
+    if "frontend" in ck and not allow_frontend:
+        raise ValueError(f"{path} has an array front end: load it with src.array_frontend.load_frontend and "
+                         "transcribe 4-channel audio inside array_transcribe_mel (pass allow_frontend=True)")
     apply_lora(model, ck["lora_config"])
     state = ck["adapter"]
     missing = set(adapter_state(model)) - set(state)

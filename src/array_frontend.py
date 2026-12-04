@@ -71,8 +71,9 @@ class ArrayFrontEnd(nn.Module):
         nn.init.zeros_(self.out_proj.bias)
         self.last_attn = None
 
-    def forward(self, mels, record=False):
-        """mels (B, M, 80, F) -> (B, 80, F) = mels[:, 0] + residual."""
+    def forward(self, mels, record=False, n_frames=None):
+        """mels (B, M, 80, F) -> (B, 80, F) = mels[:, 0] + residual. n_frames (B,): content frames per
+        example; the residual is zeroed beyond them (padding frames: transcribe never feeds them)."""
         b, m, c, f = mels.shape
         if m != self.n_ch:
             raise ValueError(f"front end expects {self.n_ch} hydrophones, got {m}")
@@ -82,8 +83,11 @@ class ArrayFrontEnd(nn.Module):
             x, p = layer(x)
             attn.append(p.detach())
         self.last_attn = attn if record else None
-        r = self.out_proj(self.ln_out(x.mean(dim=1)))           # (B*F, 80)
-        return mels[:, 0] + r.view(b, f, c).permute(0, 2, 1)
+        r = self.out_proj(self.ln_out(x.mean(dim=1))).view(b, f, c).permute(0, 2, 1)   # (B, 80, F)
+        if n_frames is not None:
+            keep = torch.arange(f, device=r.device)[None] < torch.as_tensor(n_frames, device=r.device)[:, None]
+            r = torch.where(keep[:, None], r, torch.zeros((), dtype=r.dtype, device=r.device))
+        return mels[:, 0] + r
 
 
 def multichannel_log_mel(audio, padding=0, device=None):
@@ -111,8 +115,8 @@ def array_transcribe_mel(frontend):
         if len(shape) != 2 or shape[0] != frontend.n_ch:
             raise ValueError(f"array front end needs ({frontend.n_ch}, T) audio, got {shape}")
         mels = multichannel_log_mel(audio, padding)              # CPU, as transcribe's own call
-        with torch.no_grad():
-            return frontend(mels.to(dev).float()[None])[0]
+        with torch.no_grad():                                    # content frames = T // 160 (hop)
+            return frontend(mels.to(dev).float()[None], n_frames=[shape[1] // 160])[0]
 
     mod.log_mel_spectrogram = log_mel
     try:

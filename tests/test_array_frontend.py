@@ -111,3 +111,25 @@ def test_save_load_roundtrip():
     m = torch.randn(1, 4, 80, 5)
     with torch.no_grad():
         assert torch.equal(fe(m), fe2(m)) and len(fe2.layers) == 1
+
+
+def test_residual_masked_beyond_content_frames():
+    # training sees 3000 frames (mostly padding); transcribe only feeds content frames, so the
+    # residual must be zero beyond each utterance's content (same input gap as the mono control)
+    fe = _fe()
+    _perturb_out(fe)
+    m = torch.randn(2, 4, 80, 10)
+    with torch.no_grad():
+        y = fe(m, n_frames=torch.tensor([5, 8]))
+    assert torch.equal(y[0, :, 5:], m[0, 0, :, 5:]) and torch.equal(y[1, :, 8:], m[1, 0, :, 8:])
+    assert not torch.equal(y[0, :, :5], m[0, 0, :, :5]) and not torch.equal(y[1, :, :8], m[1, 0, :, :8])
+
+
+def test_patched_mel_masks_transcribe_padding():
+    fe = _fe()
+    _perturb_out(fe)
+    x = (np.random.default_rng(2).standard_normal((4, 8000)) * 0.05).astype(np.float32)
+    with af.array_transcribe_mel(fe):
+        out = sys.modules["whisper.transcribe"].log_mel_spectrogram(x, 80, padding=480000).cpu()
+    h0 = whisper.log_mel_spectrogram(torch.from_numpy(x[0]), padding=480000)
+    assert out.shape == h0.shape and torch.equal(out[:, 8000 // 160:], h0[:, 8000 // 160:])

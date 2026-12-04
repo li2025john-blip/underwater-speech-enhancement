@@ -76,7 +76,7 @@ def target_tokens(tok, text, n_samples, fs, timestamps):
     return [tok.sot, tok.no_timestamps] + body + [tok.eot]
 
 
-def batch_tensors(batch, tok, fs, rng, p_ts, device):
+def batch_tensors(batch, tok, fs, rng, p_ts, device, with_frames=False):
     """Log-mels (B, 80, 3000) [or (B, M, 80, 3000) for multichannel rx] per example (Whisper's own per-utterance clamp) and padded tokens."""
     import whisper
 
@@ -94,6 +94,9 @@ def batch_tensors(batch, tok, fs, rng, p_ts, device):
     for i, s in enumerate(seqs):
         inp[i, : len(s) - 1] = torch.tensor(s[:-1])
         tgt[i, : len(s) - 1] = torch.tensor(s[1:])
+    if with_frames:                 # content frames per example (hop 160), for the front end's padding mask
+        frames = torch.tensor([min(len(rx) // 160, 3000) for _, _, rx in batch], device=device)
+        return torch.stack(mels), inp.to(device), tgt.to(device), frames
     return torch.stack(mels), inp.to(device), tgt.to(device)
 
 
@@ -113,9 +116,9 @@ def enable_grad_checkpointing(model):
         blk.forward = (lambda f: lambda x, *a, **k: checkpoint(f, x, *a, use_reentrant=False, **k))(f)
 
 
-def loss_fn(model, mel, inp, tgt, amp, frontend=None):
+def loss_fn(model, mel, inp, tgt, amp, frontend=None, n_frames=None):
     if frontend is not None:        # float32, outside autocast (as at inference): (B, M, 80, F) -> (B, 80, F)
-        mel = frontend(mel.float())
+        mel = frontend(mel.float(), n_frames=n_frames)
     with torch.autocast("cuda", dtype=amp, enabled=mel.is_cuda):
         logits = model(mel, inp)
     return torch.nn.functional.cross_entropy(logits.float().transpose(1, 2), tgt, ignore_index=-100)
@@ -173,10 +176,10 @@ def val_loss(model, items, tok, cfg, lc, device, amp, frontend=None):
     rng = np.random.default_rng(lc["seed"])       # fixed token formats, comparable across evals
     tot, n = 0.0, 0
     for i in range(0, len(items), lc["batch_size"]):
-        mel, inp, tgt = batch_tensors(items[i:i + lc["batch_size"]], tok, cfg["audio"]["fs"], rng,
-                                      lc["p_timestamps"], device)
+        mel, inp, tgt, nf = batch_tensors(items[i:i + lc["batch_size"]], tok, cfg["audio"]["fs"], rng,
+                                          lc["p_timestamps"], device, with_frames=True)
         k = int((tgt != -100).sum())
-        tot += float(loss_fn(model, mel, inp, tgt, amp, frontend)) * k
+        tot += float(loss_fn(model, mel, inp, tgt, amp, frontend, nf)) * k
         n += k
     return tot / n
 
@@ -266,8 +269,8 @@ def probe(cfg, lc, device, sizes):
                 if it == 2:
                     torch.cuda.synchronize()
                     t0 = time.time()
-                mel, inp, tgt = batch_tensors(items[:bs], tok, cfg["audio"]["fs"], rng, 1.0, device)
-                loss = loss_fn(model, mel, inp, tgt, amp, fe)
+                mel, inp, tgt, nf = batch_tensors(items[:bs], tok, cfg["audio"]["fs"], rng, 1.0, device, with_frames=True)
+                loss = loss_fn(model, mel, inp, tgt, amp, fe, nf)
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
                 opt.step()
@@ -378,9 +381,9 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
         order = np.random.default_rng([lc["seed"], epoch]).permutation(len(items))
         rng = np.random.default_rng([lc["seed"], epoch, k])
         batch = [items[i] for i in order[k * bs:(k + 1) * bs]]
-        mel, inp, tgt = batch_tensors(batch, tok, fs, rng, lc["p_timestamps"], device)
+        mel, inp, tgt, nf = batch_tensors(batch, tok, fs, rng, lc["p_timestamps"], device, with_frames=True)
         set_lrs(opt, lr_at(step))
-        loss = loss_fn(model, mel, inp, tgt, amp, fe)
+        loss = loss_fn(model, mel, inp, tgt, amp, fe, nf)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(trainable, lc["grad_clip"])
@@ -455,7 +458,7 @@ def controls(cfg, lc, device):
     from src.lora import load_adapter
     out = ROOT / lc["checkpoints"]
     model = load_base(cfg, device)
-    ck = load_adapter(model, out / "best_wer.pt", device)       # applies LoRA, returns the checkpoint
+    ck = load_adapter(model, out / "best_wer.pt", device, allow_frontend=True)   # LoRA; returns the checkpoint
     fe = load_frontend(ck["frontend"], device)
     val, _ = read_split(lc, "val", exclude_flagged=False)
     refs = [t for _, t, _ in val]
