@@ -889,3 +889,46 @@ Paired differences (array_v2 − other; * = CI excludes 0):
   - This fits the earlier finding that the black array differs (alternating polarity, a different geometry).
     The log-mel inputs are polarity-invariant, so the cause is more likely the geometry or the channel statistics. This was not tested.
 - Single seed. The val gain over dasanchor was 0.73, below the user's 1.0-point fusion bar, so fusion used the dasanchor branch.
+
+### `whisper_lora_cbf_2k` (overnight 2f, replacing `whisper_lora_enc_das_v2` per the user; laptop handoff, scored on AWS)
+
+A learned complex beamformer in Whisper's STFT domain:
+- per-bin weights w_c(t, f) = 1/4 + Δ over the 4 hydrophones;
+- the hydrophones are first aligned per utterance exactly as for `demucs_m4_aligned`;
+- the beamformer feeds an encoder LoRA.
+
+Test inputs were written with the laptop's `scripts/align_rx.py` to `data/scratch/aligned4` (new folder, nothing overwritten).
+There were 0 clipped samples in val and in both test sets. New evaluator modes, TDD:
+- `rx_aligned` / `rx_aligned_h0copy`;
+- recognizer `<key>_winit`, which calls `fe.reset_weights()` so the beamformer weights are 1/4.
+
+Val checks:
+- the model: 20.72% (laptop 20.74%);
+- winit: 20.61% (laptop 20.58%);
+- h0copy: 28.49% (laptop 28.57%).
+
+Seed 230.
+
+| split | SNR | **cbf** | winit control (weights = 1/4) | h0copy control | DAS + enc_das_2k | m4_aligned + cascade_m4a_2k |
+|---|---|---|---|---|---|---|
+| test_seen | 0 | 48.6 | 48.6 | 66.4 | 49.4 | **48.2** |
+| test_seen | 5 | 27.5 | **27.4** | 38.8 | 28.8 | 27.5 |
+| test_seen | 10 | 14.6 | 14.8 | 21.6 | 15.7 | **14.0** |
+| test_seen | 20 | 7.8 | 7.6 | 8.5 | **7.5** | **7.5** |
+| test_unseen | 0 | 37.0 | 37.6 | 53.9 | 38.0 | **33.5** |
+| test_unseen | 5 | 20.3 | 19.9 | 29.2 | 19.9 | **17.9** |
+| test_unseen | 10 | 10.4 | **10.1** | 15.4 | 10.4 | 10.2 |
+| test_unseen | 20 | 6.2 | 6.0 | 6.7 | 5.8 | **5.4** |
+
+Paired differences (cbf − other; * = CI excludes 0):
+- **vs `DAS + enc_das_2k` (the requested pairing):** −1.3 to +0.4, none significant. **Tied.**
+- **vs winit:** −0.6 to +0.4.
+  - Only unseen 20 dB is borderline (+0.2, CI [+0.0, +0.4]).
+  - **The learned beamformer weights add nothing.** The model is equivalent to the mean of the
+    aligned hydrophones plus a trained encoder LoRA, as the laptop found on val.
+- **vs h0copy:** significant at 7 of 8 points (0 dB: −17.8 seen, −16.9 unseen). The aligned array, not the adapter alone, is what matters.
+- **vs the m4_aligned cascade:**
+  - Tied on test_seen.
+  - Significantly worse on test_unseen at 0, 5 and 20 dB (+3.5*, +2.4*, +0.8*).
+  - The learned Demucs enhancer on the same aligned channels does more than averaging them.
+- The alignment used here is the one designed after seeing test_unseen (see the P3a caveat).

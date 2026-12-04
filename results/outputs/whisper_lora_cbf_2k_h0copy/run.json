@@ -1,0 +1,5 @@
+{
+ "audio_from": "rx_aligned_h0copy",
+ "recognizer": "whisper_lora_cbf_2k",
+ "checkpoint": "checkpoints/whisper_lora_cbf_2k/best_wer.pt"
+}
