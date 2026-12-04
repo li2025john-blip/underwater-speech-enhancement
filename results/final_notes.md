@@ -686,3 +686,32 @@ The user's rule: the improved design "works" only if (i) array_v2's best val WER
 - (i) **fails:** 19.88 is 0.73 better, not 1.0.
 - (ii) **holds:** +1.32.
 - So the improved design was not applied to fusion. Decided automatically by `run_overnight_b.sh` (`logs/fusion_branch.json`).
+
+### Matched adapter types: `delay_and_sum + whisper_lora_das_2k` (overnight 2b)
+
+`whisper_lora_das_2k` is `whisper_lora_enc_das_2k` with an **encoder + decoder** LoRA, the same adapter type as
+`whisper_lora_cascade_m4a_2k`. It was trained on the laptop on the delay-and-sum outputs (seed 230); the val check is 22.07% (laptop 22.07%).
+
+| split | SNR | DAS + enc_das_2k (enc) | **DAS + das_2k (enc+dec)** | m4_aligned + cascade_m4a_2k (enc+dec) |
+|---|---|---|---|---|
+| test_seen | 0 | 49.4 | 49.8 | **48.2** |
+| test_seen | 5 | 28.8 | 28.3 | **27.5** |
+| test_seen | 10 | 15.7 | 15.4 | **14.0** |
+| test_seen | 20 | 7.5 | **7.3** | 7.5 |
+| test_unseen | 0 | 38.0 | 36.7 | **33.5** |
+| test_unseen | 5 | 19.9 | 19.2 | **17.9** |
+| test_unseen | 10 | 10.4 | 10.8 | **10.2** |
+| test_unseen | 20 | 5.8 | 5.5 | **5.4** |
+
+- **Matched key comparison, `cascade_m4a` − `DAS + das_2k`:**
+  - test_seen: −1.5 / −0.9 / **−1.3*** / +0.2.
+  - test_unseen: **−3.2*** / **−1.4*** / −0.6 / −0.2.
+  - With the same adapter type, the aligned learned enhancer still wins significantly at 3 of 8 points
+    (seen 10 dB, unseen 0 and 5 dB) and is never significantly worse.
+  - The unseen 0 dB gap shrinks from −4.5 (vs encoder-only) to −3.2.
+- **Adapter type alone, `das_2k` − `enc_das_2k`** (same delay-and-sum input): −1.3 to +0.4, none significant.
+  - On test, encoder + decoder vs encoder-only makes no difference. On val, encoder-only was 1.3 points better (20.77 vs 22.07).
+- **vs raw:** significant at all 8 points (0 dB: −24.3 seen, −35.5 unseen).
+- Caveats:
+  - Single seed for das_2k.
+  - The alignment in `demucs_m4_aligned` was designed after seeing test_unseen.
