@@ -959,3 +959,45 @@ Cells are mean ± SD over 3 seeds. The last column is the seed-by-seed paired di
   - feoff costs ≤ 2.9 points, and only 1 of 24 seed × point differences is significant.
   - On val, seed 231's feoff cost 6.3 points (27.19 vs 20.93). On test the same seed loses at most 2.1, none significant.
     The large val effect does not carry over.
+
+### Fusion: `whisper_lora_fusion_2k` (overnight 2e; laptop handoff, scored on AWS)
+
+**Branch:** the laptop took the **dasanchor** branch (`fusion_branch.json`).
+- The user's rule needs array_v2 ≥ 1.0 point better than dasanchor on val, and its das123 control costing ≥ 0.8 points.
+- array_v2 was 0.73 better, so the first condition failed.
+
+The model is dasanchor's design plus a 6th source, the `demucs_m4_aligned` output, with the residual anchored on delay-and-sum.
+- New evaluator input mode `rx_das_m4a`: 4 rx + delay_and_sum + demucs_m4_aligned, int16 / 32768, in the README's order.
+- Controls: `_demucs2das`, `_das123`, `_feoff`.
+- Val checks:
+  - the model: 20.77% (laptop 20.69%);
+  - demucs2das: 22.28% (22.28%);
+  - das123: 20.83% (20.80%);
+  - feoff: 21.47% (21.50%).
+- Seed 230.
+
+| split | SNR | dasanchor | **fusion** | demucs2das | das123 | feoff | DAS + das_2k (enc+dec) | m4_aligned + cascade_m4a_2k |
+|---|---|---|---|---|---|---|---|---|
+| test_seen | 0 | 50.6 | 48.6 | 50.0 | 48.5 | 51.6 | 49.8 | **48.2** |
+| test_seen | 5 | 28.3 | **26.8** | 28.9 | **26.8** | 29.0 | 28.3 | 27.5 |
+| test_seen | 10 | 15.1 | 15.5 | 15.7 | 15.1 | 15.9 | 15.4 | **14.0** |
+| test_seen | 20 | 8.4 | **7.2** | **7.2** | 7.3 | 7.5 | 7.3 | 7.5 |
+| test_unseen | 0 | 37.1 | 36.5 | 39.0 | 36.9 | 39.6 | 36.7 | **33.5** |
+| test_unseen | 5 | 19.7 | 19.0 | 20.4 | 18.9 | 20.0 | 19.2 | **17.9** |
+| test_unseen | 10 | 10.8 | 10.8 | 11.0 | 10.8 | 10.6 | 10.8 | **10.2** |
+| test_unseen | 20 | 5.7 | 5.7 | 5.6 | 5.8 | 5.7 | 5.5 | **5.4** |
+
+Paired differences (fusion − other; * = CI excludes 0):
+- **vs dasanchor (the comparison model):** −2.0 / −1.5* / +0.4 / −1.2* seen; −0.6 / −0.7 / −0.0 / −0.0 unseen.
+  - A small gain on the training families only.
+- **vs `demucs_m4_aligned + cascade_m4a_2k`:** +0.4 / −0.7 / +1.4* / −0.3 seen; **+3.0*** / +1.1 / +0.6 / +0.3 unseen.
+  - **Fusion does not reach the plain cascade on the held-out family.**
+- **vs demucs2das (Demucs token replaced by delay-and-sum):** −1.4 / −2.1* / −0.2 / +0.0 seen; −2.6* / −1.4* / −0.2 / +0.1 unseen.
+  - **The model uses the Demucs token,** most at low SNR on the held-out family.
+- **vs das123:** |Δ| ≤ 0.4, none significant. The hydrophones are unused, as in dasanchor.
+- **vs feoff:** −3.0* / −2.2* / −0.5 / −0.3* seen; −3.2* / −1.0* / +0.2 / +0.0 unseen. The front end's correction matters here.
+- **vs `DAS + das_2k`:** significant only at seen 5 dB (−1.5*).
+- **Reading:** feeding the Demucs output in as a token, with the residual still anchored on delay-and-sum, recovers only part of
+  what the cascade gets by feeding Demucs directly to the adapter. This is the laptop's "anchor + small residual" limit
+  (residual RMS 0.038).
+- Single seed. The alignment inside demucs_m4_aligned was designed after seeing test_unseen.
