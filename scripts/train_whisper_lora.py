@@ -38,6 +38,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from src.array_frontend import (ArrayFrontEnd, array_transcribe_mel, load_frontend,  # noqa: E402
+                                multichannel_log_mel, save_state)
 from src.lora import adapter_state, apply_lora, set_lora_enabled  # noqa: E402
 from src.metrics import corpus_wer  # noqa: E402
 
@@ -48,13 +50,14 @@ LOG_FIELDS = ["step", "epoch", "train_loss", "val_loss", "val_wer", "val_wer_n",
 # --- data ------------------------------------------------------------------------------------
 
 def read_split(lc, split, exclude_flagged):
-    """[(id, transcript, rx hydrophone int16)] in metadata order; (items, excluded ids)."""
+    """[(id, transcript, rx int16)] in metadata order; (items, excluded ids). rx is (T,) for
+    lc["hydrophone"], or (T, M) when lc["hydrophones"] lists several (whisper_lora_array_2k)."""
     d = ROOT / lc["data_root"] / split
     with open(d / "metadata.csv", newline="") as f:
         meta = list(csv.DictReader(f))
     excluded = [m["id"] for m in meta if exclude_flagged and m["align_fail"] == "True"]
     keep = [m for m in meta if m["id"] not in set(excluded)]
-    h = lc["hydrophone"]
+    h = list(lc["hydrophones"]) if lc.get("hydrophones") else lc["hydrophone"]
     from concurrent.futures import ThreadPoolExecutor
 
     def load(m):
@@ -74,13 +77,16 @@ def target_tokens(tok, text, n_samples, fs, timestamps):
 
 
 def batch_tensors(batch, tok, fs, rng, p_ts, device):
-    """Log-mels (B, 80, 3000) per example (Whisper's own per-utterance clamp) and padded tokens."""
+    """Log-mels (B, 80, 3000) [or (B, M, 80, 3000) for multichannel rx] per example (Whisper's own per-utterance clamp) and padded tokens."""
     import whisper
 
     mels, seqs = [], []
     for _, text, rx in batch:
         a = torch.from_numpy(rx.astype(np.float32) / 32768.0).to(device)
-        mels.append(whisper.log_mel_spectrogram(whisper.pad_or_trim(a)))
+        if rx.ndim == 2:            # (T, M): each hydrophone's log-mel separately -> (M, 80, 3000)
+            mels.append(multichannel_log_mel(whisper.pad_or_trim(a.T.contiguous())))
+        else:
+            mels.append(whisper.log_mel_spectrogram(whisper.pad_or_trim(a)))
         seqs.append(target_tokens(tok, text, len(rx), fs, rng.random() < p_ts))
     L = max(len(s) for s in seqs)
     inp = torch.full((len(seqs), L - 1), tok.eot, dtype=torch.long)
@@ -107,35 +113,70 @@ def enable_grad_checkpointing(model):
         blk.forward = (lambda f: lambda x, *a, **k: checkpoint(f, x, *a, use_reentrant=False, **k))(f)
 
 
-def loss_fn(model, mel, inp, tgt, amp):
+def loss_fn(model, mel, inp, tgt, amp, frontend=None):
+    if frontend is not None:        # float32, outside autocast (as at inference): (B, M, 80, F) -> (B, 80, F)
+        mel = frontend(mel.float())
     with torch.autocast("cuda", dtype=amp, enabled=mel.is_cuda):
         logits = model(mel, inp)
     return torch.nn.functional.cross_entropy(logits.float().transpose(1, 2), tgt, ignore_index=-100)
 
 
-def transcribe_all(model, items, cfg):
-    """Exactly src/asr.py's call (fixed CLAUDE.md settings), on this model instance."""
+def transcribe_all(model, items, cfg, frontend=None):
+    """Exactly src/asr.py's call (fixed CLAUDE.md settings), on this model instance. With a front end,
+    rx is (T, M) and transcribe gets (M, T) audio through array_transcribe_mel (same decoding call)."""
+    import contextlib
     wc = cfg["whisper"]
     model.eval()
+    if frontend is not None:
+        frontend.eval()
     out = []
-    for _, _, rx in items:
-        r = model.transcribe(rx.astype(np.float32) / 32768.0, temperature=wc["temperature"],
-                             language=wc["language"], condition_on_previous_text=wc["condition_on_previous_text"],
-                             fp16=next(model.parameters()).is_cuda)
-        out.append(r["text"])
+    with array_transcribe_mel(frontend) if frontend is not None else contextlib.nullcontext():
+        for _, _, rx in items:
+            a = rx.astype(np.float32) / 32768.0
+            r = model.transcribe(a.T if frontend is not None else a, temperature=wc["temperature"],
+                                 language=wc["language"], condition_on_previous_text=wc["condition_on_previous_text"],
+                                 fp16=next(model.parameters()).is_cuda)
+            out.append(r["text"])
     return out
 
 
+def build_optimizer(lora_params, frontend, lc):
+    """AdamW; with a front end, a second group whose lr is array_frontend.lr (same schedule shape)."""
+    groups = [{"params": list(lora_params), "lr_scale": 1.0}]
+    if frontend is not None:
+        groups.append({"params": list(frontend.parameters()),
+                       "lr_scale": lc["array_frontend"]["lr"] / lc["lr"]})
+    return torch.optim.AdamW(groups, lr=lc["lr"], weight_decay=lc["weight_decay"])
+
+
+def set_lrs(opt, lr):
+    for g in opt.param_groups:
+        g["lr"] = lr * g.get("lr_scale", 1.0)      # checkpoints from before the groups have no scale
+
+
+def make_frontend(lc, device):
+    fc = {k: v for k, v in lc["array_frontend"].items() if k != "lr"}
+    return ArrayFrontEnd(n_ch=len(lc["hydrophones"]), **fc).to(device)
+
+
+def restore_frontend(ck, frontend, opt=None):
+    frontend.load_state_dict(ck["frontend"]["state"])
+    if opt is not None and "optimizer" in ck:
+        opt.load_state_dict(ck["optimizer"])
+
+
 @torch.no_grad()
-def val_loss(model, items, tok, cfg, lc, device, amp):
+def val_loss(model, items, tok, cfg, lc, device, amp, frontend=None):
     model.eval()
+    if frontend is not None:
+        frontend.eval()
     rng = np.random.default_rng(lc["seed"])       # fixed token formats, comparable across evals
     tot, n = 0.0, 0
     for i in range(0, len(items), lc["batch_size"]):
         mel, inp, tgt = batch_tensors(items[i:i + lc["batch_size"]], tok, cfg["audio"]["fs"], rng,
                                       lc["p_timestamps"], device)
         k = int((tgt != -100).sum())
-        tot += float(loss_fn(model, mel, inp, tgt, amp)) * k
+        tot += float(loss_fn(model, mel, inp, tgt, amp, frontend)) * k
         n += k
     return tot / n
 
@@ -152,7 +193,8 @@ def fairness(cfg, lc, device):
     """Adapter disabled (and a fresh, zero-B adapter enabled) vs the raw val reference."""
     ref = {r["condition"]: r for r in csv.DictReader(open(ROOT / "results" / "val_reference.csv"))}
     raw_ref = float(next(v for k, v in ref.items() if k.startswith("raw"))["wer"])
-    items, _ = read_split(lc, "val", exclude_flagged=False)
+    items4, _ = read_split(lc, "val", exclude_flagged=False)
+    items = [(i, t, rx[:, 0].copy()) if rx.ndim == 2 else (i, t, rx) for i, t, rx in items4]  # h0 mono
     model = load_base(cfg, device)
     t0 = time.time()
     plain = transcribe_all(model, items, cfg)
@@ -162,6 +204,26 @@ def fairness(cfg, lc, device):
     set_lora_enabled(model, True)
     fresh = transcribe_all(model, items, cfg)
     refs = [t for _, t, _ in items]
+    array = {}
+    if lc.get("array_frontend"):
+        # front end at initialization + adapter disabled, through the 4-channel transcribe path
+        from src.array_frontend import multichannel_log_mel
+        import whisper
+        set_lora_enabled(model, False)
+        torch.manual_seed(lc["seed"])
+        fe = make_frontend(lc, device).eval()
+        arr = transcribe_all(model, items4, cfg, fe)
+        set_lora_enabled(model, True)
+        diff = 0.0
+        with array_transcribe_mel(fe):
+            patched = sys.modules["whisper.transcribe"].log_mel_spectrogram
+            for _, _, rx in items4:
+                a = rx.astype(np.float32) / 32768.0
+                ref_mel = whisper.log_mel_spectrogram(a[:, 0].copy(), 80, padding=480000)
+                diff = max(diff, float((patched(a.T, 80, padding=480000).cpu() - ref_mel).abs().max()))
+        array = {"frontend_init_adapter_disabled_wer": corpus_wer(refs, arr),
+                 "frontend_init_hyps_identical_to_plain": arr == plain, "mel_max_abs_diff": diff,
+                 "frontend_params": sum(p.numel() for p in fe.parameters())}
     res = {"n_utts": len(items), "raw_reference_wer": raw_ref,
            "plain_model_wer": corpus_wer(refs, plain), "adapter_disabled_wer": corpus_wer(refs, off),
            "fresh_adapter_enabled_wer": corpus_wer(refs, fresh),
@@ -169,6 +231,11 @@ def fairness(cfg, lc, device):
            "seconds": round(time.time() - t0, 1)}
     res["abs_diff_points"] = round(100 * abs(res["adapter_disabled_wer"] - raw_ref), 3)
     res["pass"] = res["abs_diff_points"] <= lc["fairness_tolerance_points"]
+    if array:
+        res.update(array)
+        res["pass"] = bool(res["pass"] and array["frontend_init_hyps_identical_to_plain"]
+                           and array["mel_max_abs_diff"] == 0.0
+                           and round(array["frontend_init_adapter_disabled_wer"], 5) == round(raw_ref, 5))  # csv has 5 dp
     out = ROOT / lc["checkpoints"]
     out.mkdir(parents=True, exist_ok=True)
     json.dump(res, open(out / "fairness.json", "w"), indent=2)
@@ -183,10 +250,11 @@ def probe(cfg, lc, device, sizes):
     items = sorted(items, key=lambda x: -len(x[2]))      # longest utterances: worst-case tokens
     model = load_base(cfg, device)
     params = apply_lora(model, lc)
+    fe = make_frontend(lc, device) if lc.get("array_frontend") else None
     if lc["grad_checkpointing"]:
         enable_grad_checkpointing(model)
     model.train()
-    opt = torch.optim.AdamW(params, lr=lc["lr"])
+    opt = build_optimizer(params, fe, {**lc, "weight_decay": 0.0})
     amp = getattr(torch, lc["amp_dtype"])
     rng = np.random.default_rng(0)
     for bs in sizes:
@@ -199,7 +267,7 @@ def probe(cfg, lc, device, sizes):
                     torch.cuda.synchronize()
                     t0 = time.time()
                 mel, inp, tgt = batch_tensors(items[:bs], tok, cfg["audio"]["fs"], rng, 1.0, device)
-                loss = loss_fn(model, mel, inp, tgt, amp)
+                loss = loss_fn(model, mel, inp, tgt, amp, fe)
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
                 opt.step()
@@ -227,7 +295,11 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
     if train_limit:
         items = items[:train_limit]
     val, _ = read_split(lc, "val", exclude_flagged=False)
-    val_refs = [t for _, t, _ in val]
+    val_wer_items = val
+    if lc.get("eval_wer_n"):           # pilot: fixed subset (seeded), val loss still on all of val
+        pick = np.random.default_rng(lc["seed"]).choice(len(val), size=lc["eval_wer_n"], replace=False)
+        val_wer_items = [val[i] for i in sorted(pick)]
+    val_refs = [t for _, t, _ in val_wer_items]
     print(f"train {len(items)} (excluded {len(excluded)} flagged: {excluded}), val {len(val)}", flush=True)
 
     torch.manual_seed(lc["seed"])
@@ -236,10 +308,15 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
     n_lora = sum(p.numel() for p in params)
     n_all = sum(p.numel() for p in model.parameters())
     print(f"LoRA trainable parameters: {n_lora:,} of {n_all:,} ({100 * n_lora / n_all:.2f}%)", flush=True)
+    fe = make_frontend(lc, device) if lc.get("array_frontend") else None
+    if fe is not None:
+        print(f"array front end: {sum(p.numel() for p in fe.parameters()):,} parameters "
+              f"({fe.config}), lr {lc['array_frontend']['lr']}, hydrophones {lc['hydrophones']}", flush=True)
+    trainable = params + (list(fe.parameters()) if fe is not None else [])
     if lc["grad_checkpointing"]:
         enable_grad_checkpointing(model)
     amp = getattr(torch, lc["amp_dtype"])
-    opt = torch.optim.AdamW(params, lr=lc["lr"], weight_decay=lc["weight_decay"])
+    opt = build_optimizer(params, fe, lc)
     bs = lc["batch_size"]
     steps_per_epoch = len(items) // bs
     total = max_steps or lc["max_epochs"] * steps_per_epoch
@@ -255,6 +332,8 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
     if latest.exists():
         ck = torch.load(latest, map_location="cpu", weights_only=False)
         model.load_state_dict(ck["adapter"], strict=False)
+        if fe is not None:
+            restore_frontend(ck, fe)
         opt.load_state_dict(ck["optimizer"])
         step, best_wer, t_used = ck["step"], ck["best_wer"], ck["seconds"]
         print(f"resumed from {latest}: step {step}, best val WER {best_wer:.4f}", flush=True)
@@ -266,28 +345,33 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
         w.writeheader()
 
     def evaluate(step, epoch, train_loss, t0):
-        vl = val_loss(model, val, tok, cfg, lc, device, amp)
-        hyps = transcribe_all(model, val, cfg)
+        vl = val_loss(model, val, tok, cfg, lc, device, amp, fe)
+        hyps = transcribe_all(model, val_wer_items, cfg, fe)
         wer = corpus_wer(val_refs, hyps)
         row = {"step": step, "epoch": round(epoch, 3), "train_loss": train_loss, "val_loss": round(vl, 5),
-               "val_wer": round(wer, 6), "val_wer_n": len(val), "lr": lr_at(step), "batch_size": bs,
+               "val_wer": round(wer, 6), "val_wer_n": len(val_wer_items), "lr": lr_at(step), "batch_size": bs,
                "n_train": len(items), "seconds": round(t_used + time.time() - t0, 1),
                "gpu_max_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2) if device == "cuda" else ""}
         w.writerow(row)
         flog.flush()
         model.train()
+        if fe is not None:
+            fe.train()
         return wer, vl
 
     def state(step):
         return {"adapter": adapter_state(model), "lora_config": {k: lc[k] for k in
                 ("r", "alpha", "dropout", "parts", "attn_targets", "mlp")},
-                "whisper_model": cfg["whisper"]["model"], "step": step}
+                "whisper_model": cfg["whisper"]["model"], "step": step,
+                **({"frontend": save_state(fe), "hydrophones": list(lc["hydrophones"])} if fe is not None else {})}
 
     t0 = time.time()
     if step == 0:
         wer, vl = evaluate(0, 0.0, "", t0)          # step 0 = base model (adapter B = 0)
         print(f"step 0: val loss {vl:.4f}, val WER {100 * wer:.2f}%", flush=True)
     model.train()
+    if fe is not None:
+        fe.train()
     losses = []
     while step < total:
         epoch, k = divmod(step, steps_per_epoch)
@@ -295,12 +379,11 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
         rng = np.random.default_rng([lc["seed"], epoch, k])
         batch = [items[i] for i in order[k * bs:(k + 1) * bs]]
         mel, inp, tgt = batch_tensors(batch, tok, fs, rng, lc["p_timestamps"], device)
-        for g in opt.param_groups:
-            g["lr"] = lr_at(step)
-        loss = loss_fn(model, mel, inp, tgt, amp)
+        set_lrs(opt, lr_at(step))
+        loss = loss_fn(model, mel, inp, tgt, amp, fe)
         opt.zero_grad(set_to_none=True)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(params, lc["grad_clip"])
+        torch.nn.utils.clip_grad_norm_(trainable, lc["grad_clip"])
         opt.step()
         step += 1
         losses.append(float(loss))
@@ -326,6 +409,86 @@ def train(cfg, lc, device, stop_at=None, max_steps=None, tag="", train_limit=Non
     flog.close()
     plot_curves(log_path, out / "train_curves.png")
     return out
+
+
+# --- val controls (evaluation only, whisper_lora_array_2k) --------------------------------------
+
+CONTROL_MODES = ["normal", "copy_h0_all", "copy_h0_to_1", "copy_h0_to_2", "copy_h0_to_3"]
+
+
+def control_inputs(rx, mode):
+    """rx (T, M) -> a copy with hydrophone 0 copied into all channels or into one channel k."""
+    out = rx.copy()
+    if mode == "normal":
+        return out
+    if mode == "copy_h0_all":
+        out[:] = rx[:, :1]
+        return out
+    if mode.startswith("copy_h0_to_") and mode[-1].isdigit() and 0 < int(mode[-1]) < rx.shape[1]:
+        out[:, int(mode[-1])] = rx[:, 0]
+        return out
+    raise ValueError(f"unknown control mode {mode!r}")
+
+
+class AttentionStats:
+    """Mean attention (query x key over the M hydrophones) per layer and head, speech frames only."""
+
+    def __init__(self, n_layers, heads, m):
+        self.sum = np.zeros((n_layers, heads, m, m))
+        self.n = 0
+
+    def add(self, attn, n_samples, hop=160):
+        k = min(n_samples // hop, attn[0].shape[0])             # frames covering the utterance
+        for li, a in enumerate(attn):
+            self.sum[li] += a[:k].double().sum(0).cpu().numpy()
+        self.n += k
+
+    def matrix(self):
+        return (self.sum / self.n).tolist()
+
+    def key_marginals(self):
+        return (self.sum / self.n).mean(axis=2).tolist()        # mean over queries -> weight per key
+
+
+def controls(cfg, lc, device):
+    """best_wer.pt on val (all 200): normal, h0 copied into all / one channel, front end off; attention."""
+    from src.lora import load_adapter
+    out = ROOT / lc["checkpoints"]
+    model = load_base(cfg, device)
+    ck = load_adapter(model, out / "best_wer.pt", device)       # applies LoRA, returns the checkpoint
+    fe = load_frontend(ck["frontend"], device)
+    val, _ = read_split(lc, "val", exclude_flagged=False)
+    refs = [t for _, t, _ in val]
+    res = {"checkpoint_step": ck["step"], "logged_val_wer": ck.get("val_wer"), "n_utts": len(val)}
+    for mode in CONTROL_MODES:
+        t0 = time.time()
+        hyps = transcribe_all(model, [(i, t, control_inputs(rx, mode)) for i, t, rx in val], cfg, fe)
+        res[mode] = corpus_wer(refs, hyps)
+        print(f"{mode:14s} val WER {100 * res[mode]:.2f}%  ({time.time() - t0:.0f}s)", flush=True)
+    hyps = transcribe_all(model, [(i, t, rx[:, 0].copy()) for i, t, rx in val], cfg)
+    res["frontend_off"] = corpus_wer(refs, hyps)
+    print(f"{'frontend_off':14s} val WER {100 * res['frontend_off']:.2f}%", flush=True)
+    res["reload_reproduces_logged"] = res["logged_val_wer"] is not None and abs(res["normal"] - res["logged_val_wer"]) < 1e-6
+    json.dump(res, open(out / "controls.json", "w"), indent=2)
+
+    stats = AttentionStats(fe.config["layers"], fe.config["heads"], fe.n_ch)
+    rms = []
+    with torch.no_grad():
+        for _, _, rx in val:
+            mels = multichannel_log_mel((rx.astype(np.float32) / 32768.0).T).to(device)
+            y = fe(mels[None], record=True)[0]
+            stats.add(fe.last_attn, len(rx))
+            k = len(rx) // 160
+            rms.append(float((y - mels[0])[:, :k].pow(2).mean().sqrt()))
+    att = {"note": "mean softmax weight per (layer, head, query hydrophone, key hydrophone) over val speech frames; "
+                   "key_marginals = mean over queries. Attention shows what the front end mixes, not how much the "
+                   "final input relies on each hydrophone (residual on h0's log-mel + mean pool); see controls.json.",
+           "frames": stats.n, "matrix": stats.matrix(), "key_marginals": stats.key_marginals(),
+           "residual_rms_log_mel_units": float(np.mean(rms))}
+    json.dump(att, open(out / "attention.json", "w"), indent=2)
+    print(json.dumps({k: res[k] for k in ["checkpoint_step", "logged_val_wer", "reload_reproduces_logged"]}), flush=True)
+    print("attention key marginals (layer, head -> h0..h3):", np.round(stats.key_marginals(), 3).tolist(), flush=True)
+    return res
 
 
 def plot_curves(log_path, fig_path):
@@ -354,6 +517,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--config", default=ROOT / "configs/data.yaml")
     ap.add_argument("--fairness", action="store_true")
+    ap.add_argument("--controls", action="store_true", help="array front end: val controls + attention (best_wer.pt)")
     ap.add_argument("--probe", default=None, help="comma-separated batch sizes")
     ap.add_argument("--max-steps", type=int, default=None)
     ap.add_argument("--train-limit", type=int, default=None)
@@ -369,6 +533,8 @@ def main():
         k, v = kv.split("=", 1)
         lc[k] = yaml.safe_load(v)
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if a.controls:
+        return controls(cfg, lc, device)
     if a.fairness:
         sys.exit(0 if fairness(cfg, lc, device)["pass"] else 1)
     if a.probe:

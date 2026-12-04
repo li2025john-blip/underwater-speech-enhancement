@@ -282,6 +282,28 @@ whisper_lora_enc_2k:        # P2a control (user 2026-12-03): whisper_lora_2k wit
   parts: [encoder]
   checkpoints: checkpoints/whisper_lora_enc_2k
 
+whisper_lora_array_2k:      # (laptop GPU, user 2026-12-03): whisper_lora_enc_2k + a per-frame Transformer front end
+  # across the 4 hydrophones (src/array_frontend.py), trained end to end; merged over whisper_lora.
+  # Design: docs/superpowers/specs/2026-12-03-whisper-lora-array-design.md
+  data_root: data/processed
+  expected_excluded: 1
+  eval_every: 124
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]   # all 4 channels of _rx.flac; each hydrophone's log-mel normalized separately
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4}   # zero-init residual on h0
+  checkpoints: checkpoints/whisper_lora_array_2k
+
+whisper_lora_array_2k_pilot:  # ~10 min pilot: --train-limit 500 --max-steps 93 (3 epochs of 31 steps)
+  data_root: data/processed
+  expected_excluded: 1
+  eval_every: 31
+  eval_wer_n: 50              # fixed seeded val subset for WER (val loss on all 200)
+  warmup_steps: 20            # 93 pilot steps < the full run's 100 warmup steps; pilot only
+  parts: [encoder]
+  hydrophones: [0, 1, 2, 3]
+  array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4}
+  checkpoints: checkpoints/whisper_lora_array_2k_pilot
+
 train_m4: &train_m4         # P3a (laptop GPU, user 2026-12-03): demucs_asr with ALL M = 4 hydrophones as input,
   <<: *train_asr            # everything else as demucs_asr: asr_lambda 0.1, lr 1e-5, level tie, float16 + GradScaler,
                             # losses float32, batch 32, init dns64, val WER on all 200 every 2 epochs

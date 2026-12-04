@@ -1,0 +1,166 @@
+"""whisper_lora_array_2k in train_whisper_lora.py: multichannel data, front end in loss/transcribe,
+two lr groups, checkpoint round trip, val controls; default (mono) config unchanged."""
+import csv
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT))
+import train_whisper_lora as tw  # noqa: E402
+from src import array_frontend as af  # noqa: E402
+
+whisper = pytest.importorskip("whisper")
+FE_CFG = {"d": 64, "layers": 2, "heads": 2, "ff": 256, "dropout": 0.1, "lr": 1.0e-4}
+
+
+@pytest.fixture
+def tiny_root(tmp_path):
+    rng = np.random.default_rng(0)
+    for split in ("train", "val"):
+        d = tmp_path / split
+        d.mkdir()
+        rows = []
+        for i, fail in enumerate([False, True, False]):
+            uid = f"{split}{i}"
+            rx = rng.standard_normal((8000 + 800 * i, 4)) * 0.05
+            rx[:, 3] = 0.125
+            sf.write(d / f"{uid}_rx.flac", rx, 16000, subtype="PCM_16")
+            rows.append({"id": uid, "transcript": "HELLO WORLD", "rx_path": f"{uid}_rx.flac", "align_fail": str(fail)})
+        with open(d / "metadata.csv", "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+    return tmp_path
+
+
+def _lc(root, **k):
+    return {"data_root": str(root), "hydrophone": 0, **k}
+
+
+def test_read_split_multichannel(tiny_root):
+    items, exc = tw.read_split(_lc(tiny_root, hydrophones=[0, 1, 2, 3]), "train", True)
+    assert exc == ["train1"] and [i for i, _, _ in items] == ["train0", "train2"]
+    assert items[0][2].shape == (8000, 4) and items[0][2].dtype == np.int16
+    assert np.all(items[0][2][:, 3] == 4096)
+
+
+def test_default_config_unchanged(tiny_root):
+    items, _ = tw.read_split(_lc(tiny_root), "train", False)
+    assert items[0][2].shape == (8000,)
+    tok = whisper.tokenizer.get_tokenizer(False)
+    mel, _, _ = tw.batch_tensors(items[:2], tok, 16000, np.random.default_rng(0), 1.0, "cpu")
+    assert mel.shape == (2, 80, 3000)
+
+
+def test_batch_tensors_multichannel_shape(tiny_root):
+    items, _ = tw.read_split(_lc(tiny_root, hydrophones=[0, 1, 2, 3]), "train", False)
+    tok = whisper.tokenizer.get_tokenizer(False)
+    mel, _, _ = tw.batch_tensors(items[:2], tok, 16000, np.random.default_rng(0), 1.0, "cpu")
+    mono, _ = tw.read_split(_lc(tiny_root), "train", False)
+    mel0, _, _ = tw.batch_tensors(mono[:2], tok, 16000, np.random.default_rng(0), 1.0, "cpu")
+    assert mel.shape == (2, 4, 80, 3000) and torch.equal(mel[:, 0], mel0)
+
+
+class _StubModel(torch.nn.Module):
+    """logits from the mel: lets loss_fn run without Whisper."""
+    def __init__(self):
+        super().__init__()
+        self.lin = torch.nn.Linear(80, 7)
+
+    def forward(self, mel, inp):
+        return self.lin(mel.mean(-1))[:, None].expand(-1, inp.shape[1], -1)
+
+
+def test_loss_with_init_frontend_equals_mono_loss():
+    torch.manual_seed(0)
+    model, fe = _StubModel(), af.ArrayFrontEnd().eval()
+    mel = torch.randn(2, 4, 80, 30)
+    inp, tgt = torch.zeros(2, 3, dtype=torch.long), torch.randint(0, 7, (2, 3))
+    a = tw.loss_fn(model, mel, inp, tgt, torch.bfloat16, frontend=fe)
+    b = tw.loss_fn(model, mel[:, 0], inp, tgt, torch.bfloat16)
+    assert torch.equal(a, b)
+
+
+def test_transcribe_all_with_frontend_uses_4ch_mel(tiny_root, monkeypatch):
+    items, _ = tw.read_split(_lc(tiny_root, hydrophones=[0, 1, 2, 3]), "val", False)
+    seen = []
+
+    class M(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.p = torch.nn.Parameter(torch.zeros(1))
+
+        def transcribe(self, audio, **k):
+            seen.append(sys.modules["whisper.transcribe"].log_mel_spectrogram(audio, 80, padding=480000))
+            return {"text": "x"}
+
+    fe = af.ArrayFrontEnd().eval()
+    assert tw.transcribe_all(M(), items[:1], {"whisper": {"temperature": 0, "language": "en",
+                             "condition_on_previous_text": False}}, frontend=fe) == ["x"]
+    h0 = torch.from_numpy(items[0][2][:, 0].astype(np.float32) / 32768.0)
+    assert torch.equal(seen[0].cpu(), whisper.log_mel_spectrogram(h0, padding=480000))
+
+
+def test_optimizer_groups_and_lrs():
+    lora = [torch.nn.Parameter(torch.zeros(3))]
+    fe = af.ArrayFrontEnd()
+    opt = tw.build_optimizer(lora, fe, {"lr": 5e-4, "weight_decay": 0.01, "array_frontend": FE_CFG})
+    tw.set_lrs(opt, 2.5e-4)
+    assert [g["lr"] for g in opt.param_groups] == pytest.approx([2.5e-4, 0.5e-4])
+    assert sum(p.numel() for p in opt.param_groups[1]["params"]) == sum(p.numel() for p in fe.parameters())
+    opt1 = tw.build_optimizer(lora, None, {"lr": 5e-4, "weight_decay": 0.01})
+    assert len(opt1.param_groups) == 1
+
+
+def test_checkpoint_roundtrip_restores_frontend_and_groups():
+    lora = [torch.nn.Parameter(torch.zeros(3))]
+    fe = af.ArrayFrontEnd()
+    lc = {"lr": 5e-4, "weight_decay": 0.01, "array_frontend": FE_CFG}
+    opt = tw.build_optimizer(lora, fe, lc)
+    fe(torch.randn(1, 4, 80, 5)).sum().backward()
+    lora[0].grad = torch.ones(3)
+    opt.step()
+    ck = {"frontend": af.save_state(fe), "optimizer": opt.state_dict()}
+    fe2 = af.ArrayFrontEnd()
+    opt2 = tw.build_optimizer(lora, fe2, lc)
+    tw.restore_frontend(ck, fe2, opt2)
+    for (k, v), v2 in zip(fe.state_dict().items(), fe2.state_dict().values()):
+        assert torch.equal(v, v2), k
+    assert len(opt2.state_dict()["state"]) == len(opt.state_dict()["state"])
+
+
+# --- val controls ----------------------------------------------------------------------------
+
+def test_control_inputs():
+    rx = np.arange(40, dtype=np.int16).reshape(10, 4)
+    keep = rx.copy()
+    assert np.array_equal(tw.control_inputs(rx, "normal"), rx)
+    allc = tw.control_inputs(rx, "copy_h0_all")
+    assert all(np.array_equal(allc[:, c], rx[:, 0]) for c in range(4))
+    for k in (1, 2, 3):
+        o = tw.control_inputs(rx, f"copy_h0_to_{k}")
+        assert np.array_equal(o[:, k], rx[:, 0])
+        assert all(np.array_equal(o[:, c], rx[:, c]) for c in range(4) if c != k)
+    assert np.array_equal(rx, keep)
+    with pytest.raises(ValueError):
+        tw.control_inputs(rx, "bogus")
+
+
+def test_attention_stats_speech_frames_only():
+    fe = af.ArrayFrontEnd(layers=1).eval()
+    n_samples = 3200                                       # 20 speech frames
+    stats = tw.AttentionStats(n_layers=1, heads=2, m=4)
+    with torch.no_grad():
+        fe(torch.randn(1, 4, 80, 3000), record=True)
+    a = fe.last_attn[0]                                     # (3000, 2, 4, 4)
+    stats.add(fe.last_attn, n_samples)
+    want = a[:20].mean(0)
+    torch.testing.assert_close(torch.tensor(stats.matrix()[0], dtype=torch.float64), want.double(), rtol=1e-6, atol=1e-8)
+    keys = stats.key_marginals()                            # mean over queries -> (layers, heads, M)
+    assert np.allclose(np.asarray(keys).sum(-1), 1.0)
