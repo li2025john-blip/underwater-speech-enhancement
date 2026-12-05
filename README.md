@@ -117,7 +117,7 @@ python scripts/baselines.py --method delay_and_sum --splits val train --data dat
 python scripts/baselines.py --method raw              # hydrophone 0, unchanged (reference row)
 ```
 
-### 3. Training the three main systems
+### 3. Training the adapters and the three main systems
 
 The configured `training_cutoff` (`whisper_lora.training_cutoff` in `configs/data.yaml`) was the project deadline,
 and `train_whisper_lora.py` refuses to start after it. When reproducing, add
@@ -127,6 +127,9 @@ same input. Seeds 231/232 were trained with `--set seed=231 --set checkpoints=ch
 
 ```bash
 C=(--set 'training_cutoff=2099-12-31 23:59')
+# Adapter (h0): encoder + decoder LoRA on raw hydrophone 0, original 2000 utterances. ~20 min
+python scripts/train_whisper_lora.py --section whisper_lora_2k "${C[@]}"
+
 # (a) DAS + adapter: encoder-only LoRA (r 16) trained on DAS audio. ~20 min per seed (RTX 5060).
 python scripts/train_whisper_lora.py --section whisper_lora_enc_das_2k --fairness "${C[@]}"
 python scripts/train_whisper_lora.py --section whisper_lora_enc_das_2k "${C[@]}"
@@ -153,6 +156,7 @@ in the config. Every other row of the ablation has its own section in `configs/d
 ```bash
 python scripts/evaluate.py --method raw
 python scripts/evaluate.py --method delay_and_sum
+python scripts/evaluate.py --method whisper_lora_2k --audio-from raw --recognizer whisper_lora_2k
 python scripts/evaluate.py --method delay_and_sum+whisper_lora_enc_das_2k \
     --audio-from delay_and_sum --recognizer whisper_lora_enc_das_2k
 python scripts/evaluate.py --method demucs_m4_aligned+whisper_lora_cascade_m4a_2k \
@@ -182,13 +186,14 @@ data or GPU.
 
 | report name | method in `results.csv` | trained section / checkpoint |
 |---|---|---|
-| Raw (hydrophone 0) | `raw` | plain Whisper `small.en` |
-| Delay-and-sum (DAS) | `delay_and_sum` | plain Whisper |
-| Aligned Demucs (M = 4) | `demucs_m4_aligned` | `train_m4` → `checkpoints/demucs_m4/best_wer.pt` |
+| Raw (h0) → Whisper | `raw` | plain Whisper `small.en` |
+| Delay-and-sum → Whisper | `delay_and_sum` | plain Whisper |
+| Aligned Demucs → Whisper | `demucs_m4_aligned` | `train_m4` → `checkpoints/demucs_m4/best_wer.pt` |
+| Adapter (h0) | `whisper_lora_2k` (on raw h0) | `whisper_lora_2k` (encoder + decoder LoRA) |
 | DAS + adapter | `delay_and_sum+whisper_lora_enc_das_2k` | `whisper_lora_enc_das_2k` (3 seeds) |
 | Aligned Demucs + adapter | `demucs_m4_aligned+whisper_lora_cascade_m4a_2k` | `train_m4`, then `whisper_lora_cascade_m4a_2k` (3 seeds) |
 | In-Whisper array | `whisper_lora_array_v2_2k` | `whisper_lora_array_v2_2k` (seed 230 frozen; seeds 231/232 post-freeze) |
-| Oracle best single hydrophone | `best_single_hydrophone` | upper bound, selected on test references (`oracle_hydrophone.py`) |
+| not in the report (diagnostic baseline) | `best_single_hydrophone` | oracle upper bound, selected on test references (`oracle_hydrophone.py`) |
 
 `a+b` means audio from method `a`, recognized by the LoRA recognizer `b`. Suffixes `_h0copy`, `_dascopy`, `_das123`,
 `_feoff`, `_winit`, `_mismatch` and `_demucs2das` mark evaluation-only controls. `results/ablation_table.md` lists
