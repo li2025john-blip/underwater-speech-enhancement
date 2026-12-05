@@ -1153,3 +1153,30 @@ Nothing frozen was modified. Existing data, splits, manifests and results files 
 - **Handoff:** `checkpoints/whisper_lora_array_v2_2k_{s2,s3}/` (best_wer.pt, config, logs, controls.json, README) rsynced to AWS, SHA-256 verified.
   - Score them like the original (5-channel `rx_das` input).
   - Report as mean ± SD over 3 seeds, paired seed by seed against dasanchor and enc_das_2k; controls `_das123` and `_feoff` per seed.
+
+### AWS post-freeze scoring: pink for all requested systems, array_v2 3 seeds, controls, hydrophone diversity (AWS, finished 00:19 UTC Dec 5)
+Full write-up with all tables: **`results/post_freeze/post_freeze_summary.md`**. Rows in `results/post_freeze/results.csv`, pairs in
+`results/post_freeze/compare_*.csv`, diversity table in `results/post_freeze/hydrophone_diversity.{md,csv}`. Frozen files untouched.
+- **What ran:** on `test_unseen_pink` (data/processed_v2), exactly as test_unseen: raw, delay-and-sum, demucs_m4_aligned,
+  demucs_m4_aligned → cascade_m4a_2k (3 seeds), delay-and-sum → enc_das_2k (3), array_v2 (seed 230), dasanchor (3), whisper_lora_2k on raw;
+  plus raw_h1–h3 and the oracle best single hydrophone. array_v2 seeds 231/232 on all three test sets (val check on AWS 20.39 / 20.37%,
+  laptop 20.45 / 20.37), with `_das123` and `_feoff` controls per seed on all three test sets.
+- **Naming deviation:** the new seeds are `whisper_lora_array_v2_2k_s2/_s3` (matching the frozen `whisper_lora_array_v2_2k`, so they pool
+  as 3 seeds), not the README's suggested `delay_and_sum+whisper_lora_array_v2_2k_s2`.
+- **Results (WER %, 0 / 5 / 10 / 20 dB, mean ± SD over 3 seeds):**
+  - pink: array_v2 **48.3 / 27.8 / 15.2 / 8.2**; cascade 55.9 / 32.4 / 19.3 / 9.3; delay-and-sum → enc_das_2k 56.8 / 33.0 / 20.9 / 9.0;
+    dasanchor 57.6 / 32.7 / 19.1 / 9.2; raw 86.3 / 52.0 / 28.9 / 11.0.
+  - array_v2 − cascade at 0 dB: seen −3.9 / −2.5 / −2.3, black +3.2 / +4.3 / +5.2 (all *), pink −8.6 / −8.9 / −5.4 (all *).
+  - cascade − delay-and-sum → enc_das_2k: significant on black (−4.5 / −3.9 / −5.5 at 0 dB), tied on pink (no significant cell).
+  - Controls: replacing h1–h3 by delay-and-sum copies costs +5.1 to +6.2 at 0 dB on pink and on the training families (+3.1 to +8.1)
+    but ≤ 1 point on black; front end off costs ≈ +12 at 0 dB on pink.
+  - Hydrophone diversity: aligned h0 vs h1–h3 correlation at 20 dB is 0.99 on black and 0.60 on pink (purple 0.53, yellow 0.85, blue 0.88);
+    the oracle single hydrophone gains nothing over delay-and-sum on pink at 0–5 dB (+4.0 / +0.1).
+- **Gap/chirp:** none of these systems reads `_gap` or `_chirp`, so pink's gap contamination (all rows flagged) affects nothing here.
+- **Surprises:** (1) the held-out conclusion flips with the second family: the cascade is best on black, array_v2 on pink; pooled over
+  all 12 test cells array_v2 is best (22.0 vs 23.4). (2) array_v2's pink gain is only partly from h1–h3 (≈ 5.5 of ≈ 12 points at
+  0 dB); the rest comes from the front end on h0 + delay-and-sum alone; which of the three v2 changes matters was not isolated.
+- **Caveats:** post-freeze, exploratory; one pink run, same 200 utterances as black; one runaway transcript (delay-and-sum →
+  enc_das_2k seed 230, pink 10 dB, 223 errors on 6 words) inflates that cell by ≈ 6 points; controls are out-of-distribution inputs.
+- **Fix:** `evaluate.py --compare` overwrites per call, so pink calls had replaced the seen/black rows of shared pair files;
+  regenerated with `scripts/post_freeze_compare.py` from cached transcripts only (192 logged cells match exactly).

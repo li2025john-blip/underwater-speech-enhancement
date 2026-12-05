@@ -1,0 +1,9 @@
+method_a,method_b,split,family,snr_db,n_utts,n_words,wer_a,wer_b,wer_diff,diff_ci_lo,diff_ci_hi
+demucs_m4_aligned,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_unseen_pink,pink,0,200,3621,0.632422,0.569456,-0.062966,-0.090242,-0.034864
+demucs_m4_aligned,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_unseen_pink,pink,5,200,3621,0.365369,0.335819,-0.02955,-0.050107,-0.010168
+demucs_m4_aligned,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_unseen_pink,pink,10,200,3621,0.222314,0.19525,-0.027064,-0.043986,-0.010956
+demucs_m4_aligned,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_unseen_pink,pink,20,200,3621,0.096935,0.091964,-0.004971,-0.015582,0.005156
+demucs_m4_aligned,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_unseen_pink,all,0,200,3621,0.632422,0.569456,-0.062966,-0.08884,-0.034671
+demucs_m4_aligned,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_unseen_pink,all,5,200,3621,0.365369,0.335819,-0.02955,-0.049226,-0.009763
+demucs_m4_aligned,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_unseen_pink,all,10,200,3621,0.222314,0.19525,-0.027064,-0.042803,-0.010617
+demucs_m4_aligned,demucs_m4_aligned+whisper_lora_cascade_m4a_2k,test_unseen_pink,all,20,200,3621,0.096935,0.091964,-0.004971,-0.015763,0.005306
