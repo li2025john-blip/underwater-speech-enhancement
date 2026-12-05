@@ -177,10 +177,13 @@ For the post-freeze pink set add `--data data/processed_v2 --splits test_unseen_
 ```bash
 python scripts/report_tables.py   # results/final_table.{csv,md}, results/ablation_table.{csv,md} (seed repeats pooled)
 python scripts/plot_report.py     # results/wer_vs_snr_report.png
+python scripts/plot_report_bars.py   # the report's bar figure: results/report_figures/fig_wer_bars.{pdf,png}
 ```
 
-Both read only `results/results.csv`, so they reproduce the committed tables from the committed results without any
-data or GPU.
+The first two read only `results/results.csv`, so they reproduce the committed tables from the committed results without any
+data or GPU. `plot_report_bars.py` also reads `results/post_freeze/results.csv` (pink split, array_v2 seeds 231/232),
+averages the seeds of each multi-seed system (error bars = SD across seeds) and plots test WER at 0 and 10 dB; it writes
+only the new figure (`--out` changes the path).
 
 ## Report system names → method names
 
