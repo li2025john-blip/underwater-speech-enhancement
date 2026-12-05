@@ -1,7 +1,7 @@
 """Post-freeze QA for an extra test split (e.g. test_unseen_pink): SNR accuracy, alignment, clipping.
 Reads {data}/{split}/metadata.csv and the FLACs; writes only results/post_freeze/qa_{split}.json (no frozen file).
 
-    python scripts/qa_extra_split.py --data data/processed_v2 --split test_unseen_pink
+    python scripts/runs/qa_extra_split.py --data data/processed_v2 --split test_unseen_pink
 """
 import argparse
 import csv
@@ -12,7 +12,7 @@ import numpy as np
 import soundfile as sf
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def qa(data, split, cfg):

@@ -3,8 +3,8 @@
 # run -> val controls -> seeds 231/232 (_s2/_s3, with controls); then whisper_lora_cascade_m4a_2k seeds 231/232
 # (identical to the AWS run except the seed; inputs data/scratch/m4a rsynced from AWS). Stops if fairness fails.
 set -u
-cd "$(dirname "$0")/.."
-source ~/cs230env/bin/activate
+cd "$(dirname "$0")/../.."
+source "${VENV:-$HOME/cs230env}/bin/activate"
 S=whisper_lora_array_dasanchor_2k
 T=scripts/train_whisper_lora.py
 if [ "${RESUME_FULL:-0}" != 1 ]; then     # RESUME_FULL=1: fairness and pilot already passed; train() resumes latest.pt

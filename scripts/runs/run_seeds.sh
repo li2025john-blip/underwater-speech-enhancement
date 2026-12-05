@@ -3,8 +3,8 @@
 # seeds 231 (_s2) and 232 (_s3); everything else identical (seed 230 = the original runs). Waits for the
 # whisper_lora_enc_das_2k tmux session to end first. Array runs also get the val controls.
 set -u
-cd "$(dirname "$0")/.."
-source ~/cs230env/bin/activate
+cd "$(dirname "$0")/../.."
+source "${VENV:-$HOME/cs230env}/bin/activate"
 while tmux has-session -t whisper_lora_enc_das_2k 2>/dev/null; do sleep 30; done
 for s in 2 3; do
   seed=$((229 + s))          # _s2 -> 231, _s3 -> 232 (230 = the original runs)

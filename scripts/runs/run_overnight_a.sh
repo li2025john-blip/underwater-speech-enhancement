@@ -3,9 +3,9 @@
 # cascade_m4a seeds: fairness (seed-independent: adapter disabled / zero-B fresh adapter) + reload checks;
 # then whisper_lora_das_2k: fairness -> full run -> reload check. No new training run after 06:45 PT.
 set -u
-cd "$(dirname "$0")/.."
-source ~/cs230env/bin/activate
-source scripts/overnight_lib.sh
+cd "$(dirname "$0")/../.."
+source "${VENV:-$HOME/cs230env}/bin/activate"
+source scripts/runs/overnight_lib.sh
 while tmux has-session -t whisper_lora_dasanchor 2>/dev/null; do sleep 30; done
 C=whisper_lora_cascade_m4a_2k
 echo "=== $C fairness (laptop) $(date)"

@@ -4,8 +4,9 @@
 # still byte-identical to data/processed/train and the new ones are complete, then rsync to AWS.
 # Requires P0's train split to be verified first. Usage: scripts/run_p0plus.sh [batches...]
 set -euo pipefail
-cd "$(dirname "$0")/.."
-source ~/cs230env/bin/activate
+cd "$(dirname "$0")/../.."
+: "${REMOTE:?set REMOTE to the ssh host (or alias) that receives the data}"
+source "${VENV:-$HOME/cs230env}/bin/activate"
 WORKERS=${WORKERS:-6}
 BATCHES=${*:-1 2 3}
 grep -q "VERIFY PASS" logs/p0_verify_train.txt || { echo "P0 train not verified; stop"; exit 1; }
@@ -16,10 +17,10 @@ for b in $BATCHES; do
   echo "=== $(date '+%F %T') generate train (batch $b)"
   python scripts/make_dataset.py --split train --workers "$WORKERS" --out data/processed_v2
   echo "=== $(date '+%F %T') verify train (batch $b)"
-  python scripts/verify_regenerated.py --split train --allow-extra --max-chirp-clip-frac 0.01 | tee "logs/p0plus_verify_batch$b.txt" | tail -20
+  python scripts/runs/verify_regenerated.py --split train --allow-extra --max-chirp-clip-frac 0.01 | tee "logs/p0plus_verify_batch$b.txt" | tail -20
   echo "=== $(date '+%F %T') rsync train (batch $b)"
-  rsync -a --partial --stats data/processed_v2/train/ aws:~/data/processed_v2/train/ | grep -E "Number of (regular )?files|Total file size"
-  ssh aws "ls ~/data/processed_v2/train | wc -l; tail -n +2 ~/data/processed_v2/train/metadata.csv | wc -l" | paste -sd' ' | sed "s/^/=== remote train: files, rows: /"
+  rsync -a --partial --stats data/processed_v2/train/ $REMOTE:~/data/processed_v2/train/ | grep -E "Number of (regular )?files|Total file size"
+  ssh "$REMOTE" "ls ~/data/processed_v2/train | wc -l; tail -n +2 ~/data/processed_v2/train/metadata.csv | wc -l" | paste -sd' ' | sed "s/^/=== remote train: files, rows: /"
   echo "=== $(date '+%F %T') DONE batch $b"
 done
 echo "=== $(date '+%F %T') P0+ ALL DONE"

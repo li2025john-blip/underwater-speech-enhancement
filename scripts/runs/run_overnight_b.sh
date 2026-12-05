@@ -7,9 +7,9 @@
 #  (item 6, whisper_lora_enc_das_v2, was replaced by whisper_lora_cbf_2k: user 2026-12-04 ~00:55; run_overnight_c.sh)
 # No new training run after 06:45 PT; failed runs resume from latest.pt (overnight_lib.sh).
 set -u
-cd "$(dirname "$0")/.."
-source ~/cs230env/bin/activate
-source scripts/overnight_lib.sh
+cd "$(dirname "$0")/../.."
+source "${VENV:-$HOME/cs230env}/bin/activate"
+source scripts/runs/overnight_lib.sh
 while tmux has-session -t overnight_a 2>/dev/null; do sleep 30; done
 
 pipeline() {   # section: fairness -> pilot -> pilot stats (v2) -> full -> controls

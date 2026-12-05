@@ -1,6 +1,6 @@
 """P0 check: a regenerated split (with chirps) must reproduce the original split exactly.
 
-  python scripts/verify_regenerated.py --split test_seen [--old data/processed] [--new data/processed_v2]
+  python scripts/runs/verify_regenerated.py --split test_seen [--old data/processed] [--new data/processed_v2]
                                        [--subset]
 
 For every example of the old split (read-only):
@@ -24,7 +24,7 @@ import numpy as np
 import soundfile as sf
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def sha256(path):

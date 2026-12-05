@@ -2,8 +2,8 @@
 # whisper_lora_array_das_2k (user 2026-12-03, item 2): waits for the seed repeats, then fairness -> pilot
 # (500 utterances, 93 steps, WER on 50 val) -> full run -> val controls. Stops if fairness fails.
 set -u
-cd "$(dirname "$0")/.."
-source ~/cs230env/bin/activate
+cd "$(dirname "$0")/../.."
+source "${VENV:-$HOME/cs230env}/bin/activate"
 while tmux has-session -t whisper_lora_seeds 2>/dev/null; do sleep 30; done
 S=whisper_lora_array_das_2k
 echo "=== fairness $(date)"
