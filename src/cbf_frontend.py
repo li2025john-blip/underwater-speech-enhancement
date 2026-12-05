@@ -1,5 +1,7 @@
 """whisper_lora_cbf_2k: learned complex beamformer in Whisper's STFT domain (user 2026-12-04).
 
+**Experimental (not in the report's main results; described in its appendix).**
+
 Input: per-utterance aligned hydrophones (scripts/align_rx.py), (C=4, T). Per hydrophone, Whisper's own STFT
 (n_fft 400, hop 160, Hann; last frame dropped, as whisper.log_mel_spectrogram). Per frame, one token per
 hydrophone: scaled log-magnitude over the 201 bins, cos and sin of its phase difference from hydrophone 0

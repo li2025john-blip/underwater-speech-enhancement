@@ -415,6 +415,7 @@ whisper_lora_array_v2_2k_pilot:  # pilot: --train-limit 500 --max-steps 93
   array_frontend: {d: 64, layers: 2, heads: 2, ff: 256, dropout: 0.1, lr: 1.0e-4, anchor: 4, kind: v2, shared_norm: true, context: 5, gate_lr: 1.0e-2}
   checkpoints: checkpoints/whisper_lora_array_v2_2k_pilot
 
+# --- Experimental fusion models (not in the report's main results; appendix only) ---
 whisper_lora_fusion_2k:  # (overnight item 5, branch 'v2 did not work') dasanchor design + the demucs_m4_aligned output as a 6th source (index 5); anchor = delay_and_sum (index 4)
   data_root: data/processed
   append_input_root: [data/scratch/das/delay_and_sum, data/scratch/m4a/demucs_m4_aligned]

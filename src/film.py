@@ -1,4 +1,6 @@
-"""P1b noise-gap FiLM conditioning for denoiser's Demucs.
+"""P1b noise-gap FiLM conditioning for denoiser's Demucs (demucs_film_noise).
+
+**Experimental (not in the report's main results; described in its appendix).**
 
 FiLMDemucs replays `denoiser.demucs.Demucs.forward` and, after encoder layer i, applies
 h' = gamma_i(z) * h + beta_i(z) per channel (broadcast over time). z = NoiseEncoder(gap) is a 64-d

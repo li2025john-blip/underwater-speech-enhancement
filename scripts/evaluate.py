@@ -124,7 +124,7 @@ def score_examples(method, split, cfg, data_root, outputs_root, asr, force=False
     # the control separating the extra hydrophones from the front end's added parameters)
     # "rx_das*": the 4 hydrophones plus outputs/delay_and_sum/{id}.flac as a 5th channel (whisper_lora_array_das_2k,
     # dasanchor); _dascopy: x[:, 4] = x[:, 0]; _h0copy: h0 into all 5; _das123: x[:, 1:4] = x[:, 4]
-    # "rx_das_m4a*": + outputs/demucs_m4_aligned/{id}.flac as channel 6 (whisper_lora_fusion_2k); _demucs2das: x[:, 5] = x[:, 4]
+    # "rx_das_m4a*" (experimental fusion models, appendix only): + outputs/demucs_m4_aligned/{id}.flac as channel 6 (whisper_lora_fusion_2k); _demucs2das: x[:, 5] = x[:, 4]
     mode = run["audio_from"] if run else None
     multi = mode in RX_MODES
     appended = (["delay_and_sum"] if multi and mode.startswith("rx_das") else []) + \
