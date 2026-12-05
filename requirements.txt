@@ -1,0 +1,24 @@
+# Exact versions from the environment that produced the reported results.
+# Python 3.10.12 (Ubuntu 22.04; WSL2 on the laptop, native on the AWS T4 instance).
+#
+# PyTorch: the results used the CUDA builds torch 2.14.1+cu130 and torchaudio 2.11.1+cu132 (Blackwell
+# GPUs need a build for CUDA >= 12.8). Install them from the PyTorch index for your CUDA version, e.g.
+#   pip install torch==2.14.1 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cu130
+# and then:  pip install -r requirements.txt
+torch==2.14.1
+torchaudio==2.11.1
+openai-whisper==20250625
+tiktoken==0.14.0
+numba==0.68.1
+denoiser==0.1.5
+uwa-channels==0.10.0
+jiwer==4.0.0
+pystoi==0.4.1
+soundfile==0.14.0
+numpy==2.2.6
+scipy==1.15.3
+h5py==3.16.0
+matplotlib==3.10.9
+PyYAML==6.0.3
+threadpoolctl==3.8.0
+pytest==9.2.0

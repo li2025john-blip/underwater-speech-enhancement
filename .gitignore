@@ -229,3 +229,11 @@ data
 .superpowers/
 logs/
 results/*.lock
+# --- project: never commit data, audio, weights or run logs ---
+*.ogg
+*.mp3
+*.npy
+*.h5
+*.th
+*.ckpt
+*.safetensors
